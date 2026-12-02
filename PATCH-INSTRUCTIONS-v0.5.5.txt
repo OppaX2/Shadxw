@@ -1,0 +1,11 @@
+SHADXW PATCH v0.5.5 – AUTH-FLOW-KORREKTUR
+
+In den vorhandenen Projektordner kopieren und Dateien überschreiben.
+NICHT löschen: node_modules, src-tauri/target, Cargo.lock, Minecraft-Dateien, Profile oder Einstellungen.
+
+Geänderte Dateien: src-tauri/src/auth.rs, src-tauri/src/lib.rs, src/main.js, src-tauri/Cargo.toml, package.json, src-tauri/tauri.conf.json, Start-Shadxw.ps1, index.html, src/blackout.css.
+
+Danach Start-Shadxw-Debug.cmd verwenden. Das erste Kompilieren baut nur Shadxw neu; Cargo-Abhängigkeiten und npm-Pakete werden nicht absichtlich neu installiert.
+
+Auth-Diagnose: %APPDATA%\dev.shadxw.launcher\logs\auth.log
+Das Protokoll enthält Status-/Fehlercodes, aber keine Codes oder Tokens.

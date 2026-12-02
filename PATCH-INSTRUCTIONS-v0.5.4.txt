@@ -1,0 +1,22 @@
+SHADXW PATCH v0.5.4 – FABRIC/QUILT + ICON
+=========================================
+
+PATCH AUF DEIN BESTEHENDES PROJEKT ANWENDEN
+
+1. Shadxw vollständig schließen.
+2. Dieses ZIP in den bestehenden Projektordner entpacken – genau in den Ordner, in dem package.json liegt.
+3. Überschreiben erlauben.
+4. NICHT löschen: node_modules, src-tauri/target, Cargo.lock, deine Profile oder Minecraft-Daten.
+5. Doppelklick auf Refresh-Shadxw-Icon-and-Loaders.cmd.
+
+Das Skript führt nur `cargo clean -p shadxw` aus. Dadurch wird der Launcher selbst neu mit dem neuen Windows-Icon gebaut; bereits kompilierte Cargo-Abhängigkeiten und node_modules bleiben erhalten.
+
+NEU
+- Direkter Start für Vanilla, Fabric und Quilt. Fabric/Quilt-Metadaten werden beim ersten Start eines entsprechenden Profils über die offiziellen Meta-APIs ermittelt; erforderliche Loader-Bibliotheken werden nachgeladen.
+- Forge und NeoForge sind im Profil-Dialog bis zur Integration ihrer offiziellen Installer-Prozessoren deaktiviert.
+- Neues monochromes Shard-Icon in allen Windows-/Tauri-Auflösungen.
+
+Wenn das Taskleisten-Symbol trotz Rebuild noch blau angezeigt wird: die alte Shadxw-Verknüpfung von der Taskleiste lösen und die neu gebaute App über das Projekt starten. Windows kann alte Symbole für angeheftete Verknüpfungen zwischenspeichern.
+
+HINWEIS
+Der Rust-/Windows-Build konnte in der Erstellungsumgebung nicht ausgeführt werden, da dort Cargo/Rust nicht installiert ist. Die JavaScript-Syntax und JSON-Konfigurationen wurden geprüft.

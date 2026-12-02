@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#030303" />
+    <meta name="description" content="Shadxw – dein Minecraft Client Launcher." />
+    <title>Shadxw</title>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <aside class="sidebar">
+        <div class="brand-row">
+          <div class="brand-mark">S<span>.</span></div>
+          <div class="brand-copy"><strong>SHADXW</strong><small>CLIENT</small></div>
+          <span class="build-tag">DEV</span>
+        </div>
+        <div class="sidebar-label">MINECRAFT</div>
+        <nav class="main-nav" aria-label="Hauptnavigation">
+          <button class="nav-item active" data-page="home"><span class="nav-icon">▷</span><span>Spielen</span></button>
+          <button class="nav-item" data-page="profiles"><span class="nav-icon">▦</span><span>Profile</span></button>
+          <button class="nav-item" data-page="versions"><span class="nav-icon">◷</span><span>Versionen</span></button>
+        </nav>
+        <div class="sidebar-spacer"></div>
+        <div class="sidebar-card">
+          <div class="sidebar-card-icon">M</div>
+          <div><strong>Minecraft Java</strong><small>Launcher bereit</small></div>
+          <span class="status-dot"></span>
+        </div>
+        <button class="nav-item settings-nav" data-page="settings"><span class="nav-icon">⚙</span><span>Einstellungen</span></button>
+        <div class="sidebar-footer"><span class="live-dot"></span> DIRECT LAUNCH <span class="footer-version">v0.5.5</span></div>
+      </aside>
+
+      <main class="main-area">
+        <header class="topbar">
+          <div class="breadcrumb"><span>SHADXW</span><i>/</i><strong id="page-title">Spielen</strong></div>
+          <div class="topbar-actions">
+            <div class="topbar-status"><span class="live-dot"></span><span id="runtime-status">Launcher bereit</span></div>
+            <button class="icon-button" id="open-settings" title="Einstellungen">⚙</button>
+            <div class="avatar" id="top-avatar">S</div>
+          </div>
+        </header>
+        <div id="view" class="view"></div>
+      </main>
+      <div id="toast-region" class="toast-region" aria-live="polite"></div>
+      <div id="modal-root"></div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

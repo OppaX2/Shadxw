@@ -1,0 +1,1445 @@
+mod auth;
+
+use chrono::Utc;
+use futures_util::{stream, StreamExt};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
+use sha2::Sha256;
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, Cursor, Read},
+    path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter, Manager};
+use uuid::Uuid;
+use zip::ZipArchive;
+
+const VERSION_MANIFEST_URL: &str =
+    "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+const USER_AGENT: &str = "ShadxwLauncher/0.5.5 (Minecraft Java launcher)";
+const DOWNLOAD_CONCURRENCY: usize = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Profile {
+    id: String,
+    name: String,
+    version: String,
+    loader: String,
+    created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Settings {
+    accent_color: String,
+    language: String,
+    motion_blur_enabled: bool,
+    motion_blur_quality: String,
+    motion_blur_intensity: u8,
+    #[serde(default)]
+    microsoft_client_id: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            accent_color: "#e8e8e8".to_string(),
+            language: "de".to_string(),
+            motion_blur_enabled: false,
+            motion_blur_quality: "performance".to_string(),
+            motion_blur_intensity: 22,
+            microsoft_client_id: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AppState {
+    profiles: Vec<Profile>,
+    active_profile_id: String,
+    settings: Settings,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        let id = "default".to_string();
+        Self {
+            profiles: vec![Profile {
+                id: id.clone(),
+                name: "Default".to_string(),
+                version: "latest-release".to_string(),
+                loader: "Vanilla".to_string(),
+                created_at: Utc::now().to_rfc3339(),
+            }],
+            active_profile_id: id,
+            settings: Settings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MinecraftVersion {
+    id: String,
+    #[serde(rename = "type")]
+    version_type: String,
+    url: String,
+    release_time: String,
+    #[serde(default)]
+    sha1: Option<String>,
+    #[serde(default)]
+    time: Option<String>,
+    #[serde(default)]
+    compliance_level: Option<u8>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VersionManifest {
+    versions: Vec<MinecraftVersion>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallProgress {
+    version_id: String,
+    stage: String,
+    message: String,
+    current_file: String,
+    completed_files: u64,
+    total_files: u64,
+    bytes_downloaded: u64,
+    total_bytes: u64,
+    percent: u8,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallResult {
+    version_id: String,
+    downloaded_files: u64,
+    cached_files: u64,
+    java_major_version: Option<u64>,
+    game_directory: String,
+}
+
+#[derive(Debug, Clone)]
+struct DownloadJob {
+    url: String,
+    target: PathBuf,
+    sha1: Option<String>,
+    size: Option<u64>,
+}
+
+fn state_file(app: &AppHandle) -> Result<PathBuf, String> {
+    let mut path = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&path)
+        .map_err(|e| format!("Config-Verzeichnis konnte nicht erstellt werden: {e}"))?;
+    path.push("state.json");
+    Ok(path)
+}
+
+fn game_root(app: &AppHandle) -> Result<PathBuf, String> {
+    let path = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Shadxw-Datenordner konnte nicht ermittelt werden: {e}"))?
+        .join("game");
+    fs::create_dir_all(&path)
+        .map_err(|e| format!("Minecraft-Datenordner konnte nicht erstellt werden: {e}"))?;
+    Ok(path)
+}
+
+fn read_state(app: &AppHandle) -> Result<AppState, String> {
+    let path = state_file(app)?;
+    if !path.exists() {
+        let state = AppState::default();
+        write_state(app, &state)?;
+        return Ok(state);
+    }
+
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Shadxw-Konfiguration konnte nicht gelesen werden: {e}"))?;
+    let mut state: AppState = serde_json::from_str(&raw)
+        .map_err(|e| format!("Shadxw-Konfiguration ist beschädigt: {e}"))?;
+
+    if state.profiles.is_empty() {
+        state = AppState::default();
+        write_state(app, &state)?;
+    }
+    if !state
+        .profiles
+        .iter()
+        .any(|profile| profile.id == state.active_profile_id)
+    {
+        state.active_profile_id = state.profiles[0].id.clone();
+    }
+    Ok(state)
+}
+
+fn write_state(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    let path = state_file(app)?;
+    let temporary = path.with_extension("json.tmp");
+    let data = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
+    fs::write(&temporary, data)
+        .map_err(|e| format!("Konfiguration konnte nicht gespeichert werden: {e}"))?;
+
+    // Windows cannot reliably replace an existing destination with rename.
+    let backup = path.with_extension("json.bak");
+    if path.exists() {
+        if backup.exists() {
+            fs::remove_file(&backup).map_err(|e| e.to_string())?;
+        }
+        fs::rename(&path, &backup)
+            .map_err(|e| format!("Alte Konfiguration konnte nicht gesichert werden: {e}"))?;
+    }
+    if let Err(error) = fs::rename(&temporary, &path) {
+        if backup.exists() {
+            let _ = fs::rename(&backup, &path);
+        }
+        return Err(format!("Konfiguration konnte nicht finalisiert werden: {error}"));
+    }
+    if backup.exists() {
+        let _ = fs::remove_file(backup);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_app_state(app: AppHandle) -> Result<AppState, String> {
+    read_state(&app)
+}
+
+#[tauri::command]
+fn create_profile(
+    app: AppHandle,
+    name: String,
+    version: String,
+    loader: String,
+) -> Result<AppState, String> {
+    let clean_name = name.trim();
+    if clean_name.is_empty() || clean_name.chars().count() > 32 {
+        return Err("Der Profilname muss zwischen 1 und 32 Zeichen lang sein.".to_string());
+    }
+    let mut state = read_state(&app)?;
+    if state
+        .profiles
+        .iter()
+        .any(|profile| profile.name.eq_ignore_ascii_case(clean_name))
+    {
+        return Err("Ein Profil mit diesem Namen existiert bereits.".to_string());
+    }
+    let allowed_loaders = ["Vanilla", "Fabric", "Forge", "NeoForge", "Quilt"];
+    if !allowed_loaders.contains(&loader.as_str()) {
+        return Err("Unbekannter Modloader.".to_string());
+    }
+
+    let profile = Profile {
+        id: Uuid::new_v4().to_string(),
+        name: clean_name.to_string(),
+        version: if version.trim().is_empty() {
+            "latest-release".to_string()
+        } else {
+            version
+        },
+        loader,
+        created_at: Utc::now().to_rfc3339(),
+    };
+    state.active_profile_id = profile.id.clone();
+    state.profiles.push(profile);
+    write_state(&app, &state)?;
+    Ok(state)
+}
+
+#[tauri::command]
+fn delete_profile(app: AppHandle, profile_id: String) -> Result<AppState, String> {
+    let mut state = read_state(&app)?;
+    if state.profiles.len() <= 1 {
+        return Err("Das letzte Profil kann nicht gelöscht werden.".to_string());
+    }
+    let before = state.profiles.len();
+    state.profiles.retain(|profile| profile.id != profile_id);
+    if state.profiles.len() == before {
+        return Err("Profil wurde nicht gefunden.".to_string());
+    }
+    if state.active_profile_id == profile_id {
+        state.active_profile_id = state.profiles[0].id.clone();
+    }
+    write_state(&app, &state)?;
+    Ok(state)
+}
+
+#[tauri::command]
+fn set_active_profile(app: AppHandle, profile_id: String) -> Result<AppState, String> {
+    let mut state = read_state(&app)?;
+    if !state.profiles.iter().any(|profile| profile.id == profile_id) {
+        return Err("Profil wurde nicht gefunden.".to_string());
+    }
+    state.active_profile_id = profile_id;
+    write_state(&app, &state)?;
+    Ok(state)
+}
+
+#[tauri::command]
+fn set_profile_version(
+    app: AppHandle,
+    profile_id: String,
+    version: String,
+) -> Result<AppState, String> {
+    let mut state = read_state(&app)?;
+    let profile = state
+        .profiles
+        .iter_mut()
+        .find(|profile| profile.id == profile_id)
+        .ok_or_else(|| "Profil wurde nicht gefunden.".to_string())?;
+    if version.trim().is_empty() || version.len() > 80 {
+        return Err("Ungültige Minecraft-Version.".to_string());
+    }
+    profile.version = version;
+    write_state(&app, &state)?;
+    Ok(state)
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, mut settings: Settings) -> Result<AppState, String> {
+    if settings.accent_color.len() != 7
+        || !settings.accent_color.starts_with('#')
+        || !settings.accent_color[1..]
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
+    {
+        return Err("Ungültige Akzentfarbe.".to_string());
+    }
+    if !["de", "en"].contains(&settings.language.as_str()) {
+        settings.language = "de".to_string();
+    }
+    if !["performance", "balanced", "quality"].contains(&settings.motion_blur_quality.as_str()) {
+        settings.motion_blur_quality = "performance".to_string();
+    }
+    settings.motion_blur_intensity = settings.motion_blur_intensity.clamp(5, 55);
+    let mut state = read_state(&app)?;
+    state.settings = settings;
+    write_state(&app, &state)?;
+    Ok(state)
+}
+
+fn http_client() -> Result<Client, String> {
+    Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(180))
+        .build()
+        .map_err(|e| format!("HTTP-Client konnte nicht erstellt werden: {e}"))
+}
+
+async fn get_bytes(client: &Client, url: &str) -> Result<Vec<u8>, String> {
+    if !url.starts_with("https://") {
+        return Err("Unsichere Download-Adresse abgelehnt (HTTPS erforderlich).".to_string());
+    }
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Download fehlgeschlagen: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("Download-Server antwortete mit HTTP {} ({url}).", response.status()));
+    }
+    response
+        .bytes()
+        .await
+        .map(|bytes| bytes.to_vec())
+        .map_err(|e| format!("Download-Daten konnten nicht gelesen werden: {e}"))
+}
+
+fn sha1_hex(bytes: &[u8]) -> String {
+    let digest = Sha1::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn verify_sha1(bytes: &[u8], expected: Option<&str>, label: &str) -> Result<(), String> {
+    if let Some(expected_hash) = expected {
+        let actual = sha1_hex(bytes);
+        if !actual.eq_ignore_ascii_case(expected_hash) {
+            return Err(format!("SHA-1-Prüfung für {label} fehlgeschlagen. Datei wurde nicht übernommen."));
+        }
+    }
+    Ok(())
+}
+
+fn safe_relative_path(raw: &str) -> Result<PathBuf, String> {
+    let path = Path::new(raw);
+    if raw.trim().is_empty()
+        || raw.contains('\\')
+        || raw.contains(':')
+        || path.is_absolute()
+        || path.components().any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(format!("Ungültiger relativer Download-Pfad: {raw}"));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn path_is_cached(job: &DownloadJob) -> bool {
+    let Ok(metadata) = fs::metadata(&job.target) else {
+        return false;
+    };
+    if let Some(size) = job.size {
+        if metadata.len() != size {
+            return false;
+        }
+    }
+    if let Some(expected_hash) = job.sha1.as_deref() {
+        let Ok(bytes) = fs::read(&job.target) else {
+            return false;
+        };
+        return sha1_hex(&bytes).eq_ignore_ascii_case(expected_hash);
+    }
+    true
+}
+
+async fn download_job(client: &Client, job: &DownloadJob) -> Result<u64, String> {
+    if path_is_cached(job) {
+        return Ok(0);
+    }
+    if !job.url.starts_with("https://") {
+        return Err(format!("Unsichere Download-Adresse abgelehnt: {}", job.url));
+    }
+    if let Some(parent) = job.target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Download-Ordner konnte nicht erstellt werden: {e}"))?;
+    }
+
+    let response = client
+        .get(&job.url)
+        .send()
+        .await
+        .map_err(|e| format!("Datei konnte nicht geladen werden ({}): {e}", job.url))?;
+    if !response.status().is_success() {
+        return Err(format!("Download-Server antwortete mit HTTP {} für {}.", response.status(), job.url));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| format!("Download-Daten konnten nicht gelesen werden: {e}"))?;
+
+    if let Some(expected_size) = job.size {
+        if bytes.len() as u64 != expected_size {
+            return Err(format!("Dateigröße stimmt nicht: {} (erwartet {expected_size}, erhalten {}).", job.url, bytes.len()));
+        }
+    }
+    verify_sha1(&bytes, job.sha1.as_deref(), &job.url)?;
+
+    let temporary = job.target.with_extension("shadxw-download");
+    fs::write(&temporary, &bytes)
+        .map_err(|e| format!("Datei konnte nicht gespeichert werden: {e}"))?;
+    if job.target.exists() {
+        fs::remove_file(&job.target)
+            .map_err(|e| format!("Alte Datei konnte nicht ersetzt werden: {e}"))?;
+    }
+    fs::rename(&temporary, &job.target)
+        .map_err(|e| format!("Download konnte nicht finalisiert werden: {e}"))?;
+    Ok(bytes.len() as u64)
+}
+
+fn library_rules_allow(library: &serde_json::Value) -> bool {
+    let Some(rules) = library.get("rules").and_then(|value| value.as_array()) else {
+        return true;
+    };
+
+    let mut allowed = false;
+    for rule in rules {
+        let mut matches = true;
+        if let Some(os) = rule.get("os") {
+            if let Some(name) = os.get("name").and_then(|value| value.as_str()) {
+                if name != "windows" {
+                    matches = false;
+                }
+            }
+            if let Some(arch) = os.get("arch").and_then(|value| value.as_str()) {
+                let current_arch = std::env::consts::ARCH;
+                let is_32_bit = current_arch == "x86";
+                if (arch == "x86" && !is_32_bit) || (arch != "x86" && is_32_bit) {
+                    matches = false;
+                }
+            }
+        }
+        if let Some(features) = rule.get("features").and_then(|value| value.as_object()) {
+            // Shadxw currently launches without demo/custom-resolution quick-play flags.
+            if features.values().any(|value| value.as_bool() == Some(true)) {
+                matches = false;
+            }
+        }
+        if matches {
+            allowed = rule.get("action").and_then(|value| value.as_str()) == Some("allow");
+        }
+    }
+    allowed
+}
+
+fn maven_fallback(library: &serde_json::Value) -> Option<(String, String)> {
+    let coordinate = library.get("name")?.as_str()?;
+    let (coordinate, extension) = coordinate.split_once('@').unwrap_or((coordinate, "jar"));
+    let parts: Vec<&str> = coordinate.split(':').collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let group_path = parts[0].replace('.', "/");
+    let artifact = parts[1];
+    let version = parts[2];
+    let classifier = parts.get(3).copied();
+    let file = match classifier {
+        Some(classifier) => format!("{artifact}-{version}-{classifier}.{extension}"),
+        None => format!("{artifact}-{version}.{extension}"),
+    };
+    let path = format!("{group_path}/{artifact}/{version}/{file}");
+    let base = library
+        .get("url")
+        .and_then(|value| value.as_str())
+        .unwrap_or("https://libraries.minecraft.net/")
+        .trim_end_matches('/');
+    Some((format!("{base}/{path}"), path))
+}
+
+fn add_library_jobs(libraries: &[serde_json::Value], root: &Path, jobs: &mut HashMap<PathBuf, DownloadJob>) -> Result<(), String> {
+    for library in libraries {
+        if !library_rules_allow(library) {
+            continue;
+        }
+
+        if let Some(artifact) = library
+            .get("downloads")
+            .and_then(|value| value.get("artifact"))
+        {
+            if let (Some(url), Some(path)) = (
+                artifact.get("url").and_then(|value| value.as_str()),
+                artifact.get("path").and_then(|value| value.as_str()),
+            ) {
+                let relative = safe_relative_path(path)?;
+                let job = DownloadJob {
+                    url: url.to_string(),
+                    target: root.join("libraries").join(relative),
+                    sha1: artifact.get("sha1").and_then(|value| value.as_str()).map(str::to_string),
+                    size: artifact.get("size").and_then(|value| value.as_u64()),
+                };
+                jobs.insert(job.target.clone(), job);
+            }
+        } else if let Some((url, path)) = maven_fallback(library) {
+            // Older metadata may describe libraries only through Maven coordinates.
+            let relative = safe_relative_path(&path)?;
+            let job = DownloadJob {
+                url,
+                target: root.join("libraries").join(relative),
+                sha1: None,
+                size: None,
+            };
+            jobs.insert(job.target.clone(), job);
+        }
+
+        let native_classifier = library
+            .get("natives")
+            .and_then(|value| value.get("windows"))
+            .and_then(|value| value.as_str())
+            .map(|value| value.replace("${arch}", if std::env::consts::ARCH == "x86" { "32" } else { "64" }));
+        if let (Some(classifier), Some(classifiers)) = (
+            native_classifier,
+            library.get("downloads").and_then(|value| value.get("classifiers")),
+        ) {
+            let mut selected = classifiers.get(&classifier);
+            if selected.is_none() && !classifier.ends_with("-64") && std::env::consts::ARCH != "x86" {
+                selected = classifiers.get(&format!("{classifier}-64"));
+            }
+            if let Some(native) = selected {
+                if let (Some(url), Some(path)) = (
+                    native.get("url").and_then(|value| value.as_str()),
+                    native.get("path").and_then(|value| value.as_str()),
+                ) {
+                    let relative = safe_relative_path(path)?;
+                    let job = DownloadJob {
+                        url: url.to_string(),
+                        target: root.join("libraries").join(relative),
+                        sha1: native.get("sha1").and_then(|value| value.as_str()).map(str::to_string),
+                        size: native.get("size").and_then(|value| value.as_u64()),
+                    };
+                    jobs.insert(job.target.clone(), job);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn emit_progress(app: &AppHandle, progress: InstallProgress) {
+    let _ = app.emit("minecraft-install-progress", progress);
+}
+
+#[tauri::command]
+async fn get_minecraft_versions() -> Result<Vec<MinecraftVersion>, String> {
+    let client = http_client()?;
+    let bytes = get_bytes(&client, VERSION_MANIFEST_URL).await
+        .map_err(|e| format!("Mojang-Manifest konnte nicht erreicht werden: {e}"))?;
+    let manifest: VersionManifest = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Mojang-Manifest hat ein unerwartetes Format: {e}"))?;
+    Ok(manifest.versions)
+}
+
+#[tauri::command]
+fn get_installed_minecraft_versions(app: AppHandle) -> Result<Vec<String>, String> {
+    let versions_dir = game_root(&app)?.join("versions");
+    if !versions_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut installed = Vec::new();
+    for entry in fs::read_dir(versions_dir).map_err(|e| format!("Installationen konnten nicht gelesen werden: {e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().to_string();
+        let folder = entry.path();
+        let marker = folder.join("shadxw-install.json");
+        let client_jar = folder.join(format!("{id}.jar"));
+        let version_json = folder.join(format!("{id}.json"));
+        if marker.is_file() && client_jar.is_file() && version_json.is_file() {
+            installed.push(id);
+        }
+    }
+    installed.sort();
+    Ok(installed)
+}
+
+#[tauri::command]
+async fn install_minecraft_version(app: AppHandle, version_id: String) -> Result<InstallResult, String> {
+    if version_id.is_empty()
+        || version_id.len() > 64
+        || !version_id.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-'))
+    {
+        return Err("Ungültige Minecraft-Versions-ID.".to_string());
+    }
+
+    let client = http_client()?;
+    let root = game_root(&app)?;
+    emit_progress(&app, InstallProgress {
+        version_id: version_id.clone(), stage: "preparing".to_string(),
+        message: "Mojang-Version wird geprüft …".to_string(), current_file: String::new(),
+        completed_files: 0, total_files: 0, bytes_downloaded: 0, total_bytes: 0, percent: 0,
+    });
+
+    let manifest_bytes = get_bytes(&client, VERSION_MANIFEST_URL).await?;
+    let manifest: VersionManifest = serde_json::from_slice(&manifest_bytes)
+        .map_err(|e| format!("Mojang-Manifest konnte nicht gelesen werden: {e}"))?;
+    let version = manifest.versions.iter().find(|version| version.id == version_id)
+        .ok_or_else(|| format!("Minecraft-Version {version_id} ist nicht im offiziellen Manifest enthalten."))?;
+
+    let metadata_bytes = get_bytes(&client, &version.url).await?;
+    verify_sha1(&metadata_bytes, version.sha1.as_deref(), &format!("Versionsmetadaten {version_id}"))?;
+    let metadata: serde_json::Value = serde_json::from_slice(&metadata_bytes)
+        .map_err(|e| format!("Versionsmetadaten für {version_id} sind ungültig: {e}"))?;
+
+    let version_dir = root.join("versions").join(&version_id);
+    fs::create_dir_all(&version_dir).map_err(|e| format!("Versionsordner konnte nicht erstellt werden: {e}"))?;
+    let install_marker = version_dir.join("shadxw-install.json");
+    if install_marker.exists() {
+        fs::remove_file(&install_marker).map_err(|e| format!("Alter Installationsstatus konnte nicht entfernt werden: {e}"))?;
+    }
+    fs::write(version_dir.join(format!("{version_id}.json")), &metadata_bytes)
+        .map_err(|e| format!("Versionsmetadaten konnten nicht gespeichert werden: {e}"))?;
+
+    let mut jobs: HashMap<PathBuf, DownloadJob> = HashMap::new();
+    let client_download = metadata.get("downloads").and_then(|value| value.get("client"))
+        .ok_or_else(|| format!("Mojang stellt für {version_id} keine Client-JAR bereit."))?;
+    let client_url = client_download.get("url").and_then(|value| value.as_str())
+        .ok_or_else(|| format!("Client-Download-URL fehlt für {version_id}."))?;
+    let client_job = DownloadJob {
+        url: client_url.to_string(),
+        target: version_dir.join(format!("{version_id}.jar")),
+        sha1: client_download.get("sha1").and_then(|value| value.as_str()).map(str::to_string),
+        size: client_download.get("size").and_then(|value| value.as_u64()),
+    };
+    jobs.insert(client_job.target.clone(), client_job);
+
+    if let Some(libraries) = metadata.get("libraries").and_then(|value| value.as_array()) {
+        add_library_jobs(libraries, &root, &mut jobs)?;
+    }
+
+    let mut asset_index_id = String::new();
+    let mut asset_aliases: Vec<(PathBuf, PathBuf)> = Vec::new();
+    if let Some(asset_index) = metadata.get("assetIndex").filter(|value| !value.is_null()) {
+        let asset_url = asset_index.get("url").and_then(|value| value.as_str())
+            .ok_or_else(|| format!("Asset-Index-URL fehlt für {version_id}."))?;
+        asset_index_id = asset_index.get("id").and_then(|value| value.as_str())
+            .unwrap_or_else(|| metadata.get("assets").and_then(|value| value.as_str()).unwrap_or("legacy"))
+            .to_string();
+        let index_bytes = get_bytes(&client, asset_url).await?;
+        verify_sha1(&index_bytes, asset_index.get("sha1").and_then(|value| value.as_str()), "Asset-Index")?;
+        let index_path = root.join("assets").join("indexes").join(format!("{asset_index_id}.json"));
+        fs::create_dir_all(index_path.parent().ok_or_else(|| "Asset-Index-Pfad ist ungültig.".to_string())?)
+            .map_err(|e| format!("Asset-Index-Ordner konnte nicht erstellt werden: {e}"))?;
+        fs::write(index_path, &index_bytes).map_err(|e| format!("Asset-Index konnte nicht gespeichert werden: {e}"))?;
+
+        let index: serde_json::Value = serde_json::from_slice(&index_bytes)
+            .map_err(|e| format!("Asset-Index ist ungültig: {e}"))?;
+        let is_virtual_index = index.get("virtual").and_then(|value| value.as_bool()).unwrap_or(false);
+        let map_to_resources = metadata.get("map_to_resources").and_then(|value| value.as_bool()).unwrap_or(false);
+        if let Some(objects) = index.get("objects").and_then(|value| value.as_object()) {
+            for (asset_key, object) in objects {
+                let Some(hash) = object.get("hash").and_then(|value| value.as_str()) else { continue; };
+                if hash.len() != 40 || !hash.chars().all(|character| character.is_ascii_hexdigit()) {
+                    continue;
+                }
+                let prefix = &hash[..2];
+                let url = format!("https://resources.download.minecraft.net/{prefix}/{hash}");
+                let target = root.join("assets").join("objects").join(prefix).join(hash);
+                let job = DownloadJob {
+                    url,
+                    target: target.clone(),
+                    sha1: Some(hash.to_ascii_lowercase()),
+                    size: object.get("size").and_then(|value| value.as_u64()),
+                };
+                jobs.insert(target.clone(), job);
+                if is_virtual_index && object.get("virtual").and_then(|value| value.as_bool()).unwrap_or(true) {
+                    let relative_key = safe_relative_path(asset_key)?;
+                    asset_aliases.push((target.clone(), root.join("assets").join("virtual").join(&asset_index_id).join(relative_key)));
+                }
+                if map_to_resources {
+                    let relative_key = safe_relative_path(asset_key)?;
+                    asset_aliases.push((target, root.join("resources").join(relative_key)));
+                }
+            }
+        }
+    }
+
+    if let Some(logging_file) = metadata.get("logging").and_then(|value| value.get("client"))
+        .and_then(|value| value.get("file"))
+    {
+        if let (Some(url), Some(id)) = (
+            logging_file.get("url").and_then(|value| value.as_str()),
+            logging_file.get("id").and_then(|value| value.as_str()),
+        ) {
+            let path = safe_relative_path(&format!("assets/log_configs/{id}"))?;
+            let job = DownloadJob {
+                url: url.to_string(),
+                target: root.join(path),
+                sha1: logging_file.get("sha1").and_then(|value| value.as_str()).map(str::to_string),
+                size: logging_file.get("size").and_then(|value| value.as_u64()),
+            };
+            jobs.insert(job.target.clone(), job);
+        }
+    }
+
+    let java_major_version = metadata.get("javaVersion").and_then(|value| value.get("majorVersion")).and_then(|value| value.as_u64());
+    let all_jobs: Vec<DownloadJob> = jobs.into_values().collect();
+    let cached_files = all_jobs.iter().filter(|job| path_is_cached(job)).count() as u64;
+    let pending_jobs: Vec<DownloadJob> = all_jobs.into_iter().filter(|job| !path_is_cached(job)).collect();
+    let total_files = pending_jobs.len() as u64;
+    let total_bytes = pending_jobs.iter().fold(0u64, |total, job| total.saturating_add(job.size.unwrap_or(0)));
+
+    emit_progress(&app, InstallProgress {
+        version_id: version_id.clone(), stage: "downloading".to_string(),
+        message: format!("Lade Minecraft-Dateien für {version_id} …"), current_file: String::new(),
+        completed_files: 0, total_files, bytes_downloaded: 0, total_bytes, percent: if total_files == 0 { 100 } else { 0 },
+    });
+
+    let download_stream = stream::iter(pending_jobs.into_iter().map(|job| {
+        let client = client.clone();
+        async move {
+            let label = job.target.file_name().and_then(|value| value.to_str()).unwrap_or("Datei").to_string();
+            let bytes = download_job(&client, &job).await?;
+            Ok::<(String, u64), String>((label, bytes))
+        }
+    })).buffer_unordered(DOWNLOAD_CONCURRENCY);
+    futures_util::pin_mut!(download_stream);
+
+    let mut completed_files = 0u64;
+    let mut bytes_downloaded = 0u64;
+    while let Some(result) = download_stream.next().await {
+        let (current_file, bytes) = result?;
+        completed_files += 1;
+        bytes_downloaded = bytes_downloaded.saturating_add(bytes);
+        let percent = if total_files == 0 { 100 } else { ((completed_files * 100) / total_files).min(100) as u8 };
+        emit_progress(&app, InstallProgress {
+            version_id: version_id.clone(), stage: "downloading".to_string(),
+            message: format!("{completed_files} von {total_files} Dateien abgeschlossen"), current_file,
+            completed_files, total_files, bytes_downloaded, total_bytes, percent,
+        });
+    }
+
+    // Older versions use virtual legacy assets or a direct resources directory.
+    for (source, destination) in &asset_aliases {
+        if !source.is_file() {
+            return Err(format!("Asset-Datei fehlt nach dem Download: {}", source.display()));
+        }
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Legacy-Asset-Ordner konnte nicht erstellt werden: {e}"))?;
+        }
+        if !destination.exists() {
+            fs::copy(source, destination).map_err(|e| format!("Legacy-Asset konnte nicht vorbereitet werden: {e}"))?;
+        }
+    }
+
+    let marker = serde_json::json!({
+        "versionId": version_id.clone(),
+        "installedAt": Utc::now().to_rfc3339(),
+        "javaMajorVersion": java_major_version,
+        "assetIndex": asset_index_id.clone(),
+        "files": total_files + cached_files
+    });
+    fs::write(version_dir.join("shadxw-install.json"), serde_json::to_vec_pretty(&marker).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("Installationsstatus konnte nicht gespeichert werden: {e}"))?;
+
+    emit_progress(&app, InstallProgress {
+        version_id: version_id.clone(), stage: "complete".to_string(),
+        message: format!("Minecraft {version_id} ist installiert."), current_file: String::new(),
+        completed_files: total_files, total_files, bytes_downloaded, total_bytes, percent: 100,
+    });
+
+    Ok(InstallResult {
+        version_id,
+        downloaded_files: total_files,
+        cached_files,
+        java_major_version,
+        game_directory: root.to_string_lossy().to_string(),
+    })
+}
+
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LaunchResult {
+    version_id: String,
+    profile_name: String,
+    java_path: String,
+    process_id: u32,
+}
+
+fn find_java_executable(root: &Path, major: u64) -> Option<PathBuf> {
+    let runtime_root = root.join("java-runtime").join(format!("temurin-{major}"));
+    let mut pending = vec![(runtime_root.clone(), 0usize)];
+    while let Some((directory, depth)) = pending.pop() {
+        if depth > 5 { continue; }
+        let Ok(entries) = fs::read_dir(&directory) else { continue; };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                let file_name = path.file_name().and_then(|value| value.to_str()).unwrap_or_default();
+                if file_name.eq_ignore_ascii_case("javaw.exe") || file_name.eq_ignore_ascii_case("java.exe") {
+                    return Some(path);
+                }
+            } else if path.is_dir() {
+                pending.push((path, depth + 1));
+            }
+        }
+    }
+    None
+}
+
+async fn ensure_java_runtime(app: &AppHandle, root: &Path, major: u64, version_id: &str) -> Result<PathBuf, String> {
+    if let Some(java) = find_java_executable(root, major) {
+        return Ok(java);
+    }
+    let client = http_client()?;
+    emit_progress(app, InstallProgress {
+        version_id: version_id.to_string(), stage: "java".to_string(),
+        message: format!("Java {major} Runtime wird vorbereitet …"), current_file: "Adoptium Runtime".to_string(),
+        completed_files: 0, total_files: 1, bytes_downloaded: 0, total_bytes: 0, percent: 0,
+    });
+
+    let metadata_url = format!(
+        "https://api.adoptium.net/v3/assets/latest/{major}/hotspot?architecture=x64&image_type=jre&os=windows&vendor=eclipse&page_size=1"
+    );
+    let response = client.get(&metadata_url).send().await
+        .map_err(|error| format!("Java-Runtime-Metadaten konnten nicht geladen werden: {error}"))?;
+    let status = response.status();
+    let body = response.text().await.map_err(|error| error.to_string())?;
+    if !status.is_success() {
+        return Err(format!("Java-Runtime-Server antwortete mit HTTP {status}: {body}"));
+    }
+    let releases: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|error| format!("Java-Runtime-Metadaten sind ungültig: {error}"))?;
+    let package = releases.get(0).and_then(|item| item.get("binary"))
+        .and_then(|binary| binary.get("package"))
+        .ok_or_else(|| format!("Adoptium hat keine Java-{major}-JRE für Windows x64 geliefert."))?;
+    let download_url = package.get("link").and_then(|value| value.as_str())
+        .ok_or_else(|| "Java-Downloadlink fehlt in den Runtime-Metadaten.".to_string())?;
+    let expected_sha256 = package.get("checksum").and_then(|value| value.as_str());
+    if !download_url.starts_with("https://") {
+        return Err("Unsichere Java-Download-Adresse abgelehnt.".to_string());
+    }
+
+    let archive_bytes = get_bytes(&client, download_url).await
+        .map_err(|error| format!("Java {major} konnte nicht heruntergeladen werden: {error}"))?;
+    if let Some(expected) = expected_sha256 {
+        let actual = format!("{:x}", Sha256::digest(&archive_bytes));
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err("SHA-256-Prüfung der Java-Runtime fehlgeschlagen. Download wurde verworfen.".to_string());
+        }
+    }
+
+    let runtime_dir = root.join("java-runtime").join(format!("temurin-{major}"));
+    fs::create_dir_all(&runtime_dir)
+        .map_err(|error| format!("Java-Runtime-Ordner konnte nicht erstellt werden: {error}"))?;
+    let mut archive = ZipArchive::new(Cursor::new(archive_bytes))
+        .map_err(|error| format!("Java-Runtime-Archiv ist beschädigt: {error}"))?;
+    for index in 0..archive.len() {
+        let mut file = archive.by_index(index)
+            .map_err(|error| format!("Java-Runtime-Datei konnte nicht gelesen werden: {error}"))?;
+        let Some(relative) = file.enclosed_name() else {
+            continue;
+        };
+        // Ignore symlink entries and never allow archive paths to escape the runtime directory.
+        if file.unix_mode().is_some_and(|mode| (mode & 0o170000) == 0o120000) {
+            continue;
+        }
+        let output = runtime_dir.join(relative);
+        if !output.starts_with(&runtime_dir) {
+            return Err("Java-Runtime-Archiv enthält einen ungültigen Pfad.".to_string());
+        }
+        if file.is_dir() {
+            fs::create_dir_all(&output).map_err(|error| error.to_string())?;
+        } else {
+            if let Some(parent) = output.parent() {
+                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            let mut destination = fs::File::create(&output)
+                .map_err(|error| format!("Java-Datei konnte nicht geschrieben werden: {error}"))?;
+            io::copy(&mut file, &mut destination)
+                .map_err(|error| format!("Java-Datei konnte nicht entpackt werden: {error}"))?;
+        }
+    }
+
+    let java = find_java_executable(root, major)
+        .ok_or_else(|| format!("Java {major} wurde entpackt, aber javaw.exe wurde nicht gefunden."))?;
+    emit_progress(app, InstallProgress {
+        version_id: version_id.to_string(), stage: "java-complete".to_string(),
+        message: format!("Java {major} Runtime ist bereit."), current_file: String::new(),
+        completed_files: 1, total_files: 1, bytes_downloaded: 0, total_bytes: 0, percent: 100,
+    });
+    Ok(java)
+}
+
+fn extract_native_libraries(metadata: &serde_json::Value, root: &Path, version_id: &str) -> Result<PathBuf, String> {
+    let natives_dir = root.join("natives").join(version_id);
+    fs::create_dir_all(&natives_dir)
+        .map_err(|error| format!("Natives-Ordner konnte nicht erstellt werden: {error}"))?;
+    let Some(libraries) = metadata.get("libraries").and_then(|value| value.as_array()) else {
+        return Ok(natives_dir);
+    };
+
+    for library in libraries {
+        if !library_rules_allow(library) { continue; }
+        let classifier = library.get("natives").and_then(|value| value.get("windows"))
+            .and_then(|value| value.as_str())
+            .map(|value| value.replace("${arch}", if std::env::consts::ARCH == "x86" { "32" } else { "64" }));
+        let Some(classifier) = classifier else { continue; };
+        let classifiers = library.pointer("/downloads/classifiers");
+        let mut native = classifiers.and_then(|items| items.get(classifier.as_str()));
+        if native.is_none() && !classifier.ends_with("-64") && std::env::consts::ARCH != "x86" {
+            native = classifiers.and_then(|items| items.get(format!("{classifier}-64").as_str()));
+        }
+        let Some(native) = native else { continue; };
+        let Some(relative) = native.get("path").and_then(|value| value.as_str()) else { continue; };
+        let relative = safe_relative_path(relative)?;
+        let jar_path = root.join("libraries").join(relative);
+        if !jar_path.is_file() {
+            return Err(format!("Native-Bibliothek fehlt: {}. Bitte Version erneut installieren.", jar_path.display()));
+        }
+        let jar_file = fs::File::open(&jar_path)
+            .map_err(|error| format!("Native-Bibliothek konnte nicht geöffnet werden: {error}"))?;
+        let mut archive = ZipArchive::new(jar_file)
+            .map_err(|error| format!("Native-Bibliothek ist beschädigt: {error}"))?;
+        let excludes = library.pointer("/extract/exclude").and_then(|value| value.as_array());
+        for index in 0..archive.len() {
+            let mut file = archive.by_index(index)
+                .map_err(|error| format!("Native-Datei konnte nicht gelesen werden: {error}"))?;
+            let Some(relative) = file.enclosed_name() else { continue; };
+            let relative_text = relative.to_string_lossy().replace('\\', "/");
+            if excludes.is_some_and(|items| items.iter().filter_map(|item| item.as_str()).any(|prefix| relative_text.starts_with(prefix))) {
+                continue;
+            }
+            if file.is_dir() { continue; }
+            if file.unix_mode().is_some_and(|mode| (mode & 0o170000) == 0o120000) { continue; }
+            let output = natives_dir.join(&relative);
+            if !output.starts_with(&natives_dir) { continue; }
+            if let Some(parent) = output.parent() { fs::create_dir_all(parent).map_err(|error| error.to_string())?; }
+            let mut destination = fs::File::create(&output)
+                .map_err(|error| format!("Native-Datei konnte nicht geschrieben werden: {error}"))?;
+            io::copy(&mut file, &mut destination)
+                .map_err(|error| format!("Native-Datei konnte nicht entpackt werden: {error}"))?;
+        }
+    }
+    Ok(natives_dir)
+}
+
+fn build_classpath(metadata: &serde_json::Value, root: &Path, version_id: &str) -> Result<String, String> {
+    let mut entries = Vec::<String>::new();
+    if let Some(libraries) = metadata.get("libraries").and_then(|value| value.as_array()) {
+        for library in libraries {
+            if !library_rules_allow(library) { continue; }
+            let relative = if let Some(path) = library.pointer("/downloads/artifact/path").and_then(|value| value.as_str()) {
+                Some(path.to_string())
+            } else {
+                maven_fallback(library).map(|(_, path)| path)
+            };
+            if let Some(relative) = relative {
+                let safe = safe_relative_path(&relative)?;
+                let path = root.join("libraries").join(safe);
+                if path.is_file() { entries.push(path.to_string_lossy().to_string()); }
+            }
+        }
+    }
+    let client_jar = root.join("versions").join(version_id).join(format!("{version_id}.jar"));
+    if !client_jar.is_file() {
+        return Err("Minecraft-Client-JAR fehlt. Installiere die Version erneut.".to_string());
+    }
+    entries.push(client_jar.to_string_lossy().to_string());
+    if entries.is_empty() { return Err("Der Minecraft-Classpath ist leer.".to_string()); }
+    Ok(entries.join(";"))
+}
+
+fn argument_rules_allow(argument: &serde_json::Value) -> bool {
+    if !argument.get("rules").is_some_and(serde_json::Value::is_array) {
+        return true;
+    }
+    library_rules_allow(argument)
+}
+
+fn expand_argument_list(items: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(items) = items.and_then(|value| value.as_array()) else { return Vec::new(); };
+    let mut result = Vec::new();
+    for item in items {
+        if let Some(value) = item.as_str() {
+            result.push(value.to_string());
+        } else if item.is_object() && argument_rules_allow(item) {
+            match item.get("value") {
+                Some(serde_json::Value::String(value)) => result.push(value.clone()),
+                Some(serde_json::Value::Array(values)) => {
+                    result.extend(values.iter().filter_map(|value| value.as_str().map(str::to_string)));
+                }
+                _ => {}
+            }
+        }
+    }
+    result
+}
+
+fn substitute_argument(argument: &str, values: &HashMap<String, String>) -> String {
+    let mut expanded = argument.to_string();
+    for (key, value) in values {
+        expanded = expanded.replace(&format!("${{{key}}}"), value);
+    }
+    expanded
+}
+
+fn encode_path_segment(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+async fn fetch_modloader_profile(
+    client: &Client,
+    loader: &str,
+    minecraft_version: &str,
+) -> Result<serde_json::Value, String> {
+    let (api_base, api_version) = match loader {
+        "Fabric" => ("https://meta.fabricmc.net", "v2"),
+        "Quilt" => ("https://meta.quiltmc.org", "v3"),
+        "Vanilla" => return Err("Vanilla benötigt kein Modloader-Profil.".to_string()),
+        "Forge" => return Err("Forge-Startprofile benötigen noch die Forge-Installer-Processor-Integration. Fabric und Quilt werden bereits direkt unterstützt.".to_string()),
+        "NeoForge" => return Err("NeoForge-Startprofile benötigen noch die NeoForge-Installer-Processor-Integration. Fabric und Quilt werden bereits direkt unterstützt.".to_string()),
+        _ => return Err(format!("Unbekannter Modloader: {loader}")),
+    };
+
+    let game_segment = encode_path_segment(minecraft_version);
+    let versions_url = format!("{api_base}/{api_version}/versions/loader/{game_segment}");
+    let versions_bytes = get_bytes(client, &versions_url).await
+        .map_err(|error| format!("{loader}-Versionen für Minecraft {minecraft_version} konnten nicht geladen werden: {error}"))?;
+    let versions: serde_json::Value = serde_json::from_slice(&versions_bytes)
+        .map_err(|error| format!("{loader}-Versionsliste ist ungültig: {error}"))?;
+    let entries = versions.as_array()
+        .ok_or_else(|| format!("{loader} hat keine gültige Versionsliste geliefert."))?;
+
+    let selected = entries.iter()
+        .find(|entry| entry.pointer("/loader/stable").and_then(serde_json::Value::as_bool) == Some(true))
+        .or_else(|| entries.first())
+        .ok_or_else(|| format!("{loader} unterstützt Minecraft {minecraft_version} derzeit nicht."))?;
+    let loader_version = selected.pointer("/loader/version")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| selected.get("version").and_then(serde_json::Value::as_str))
+        .ok_or_else(|| format!("{loader} hat keine Loader-Versionsnummer geliefert."))?;
+
+    let loader_segment = encode_path_segment(loader_version);
+    let profile_url = format!("{api_base}/{api_version}/versions/loader/{game_segment}/{loader_segment}/profile/json");
+    let profile_bytes = get_bytes(client, &profile_url).await
+        .map_err(|error| format!("{loader}-Startprofil konnte nicht geladen werden: {error}"))?;
+    let profile: serde_json::Value = serde_json::from_slice(&profile_bytes)
+        .map_err(|error| format!("{loader}-Startprofil ist ungültiges JSON: {error}"))?;
+
+    if let Some(inherits_from) = profile.get("inheritsFrom").and_then(serde_json::Value::as_str) {
+        if inherits_from != minecraft_version {
+            return Err(format!("Das {loader}-Startprofil gehört zu Minecraft {inherits_from}, ausgewählt ist aber {minecraft_version}."));
+        }
+    }
+    if profile.get("mainClass").and_then(serde_json::Value::as_str).is_none() {
+        return Err(format!("Das {loader}-Startprofil enthält keine mainClass."));
+    }
+    Ok(profile)
+}
+
+async fn prepare_modloader_profile(
+    app: &AppHandle,
+    root: &Path,
+    profile_id: &str,
+    loader: &str,
+    minecraft_version: &str,
+) -> Result<serde_json::Value, String> {
+    let client = http_client()?;
+    let loader_profile = fetch_modloader_profile(&client, loader, minecraft_version).await?;
+    let loader_id = loader_profile.get("id").and_then(serde_json::Value::as_str)
+        .unwrap_or("loader-profile").to_string();
+
+    let mut jobs: HashMap<PathBuf, DownloadJob> = HashMap::new();
+    if let Some(libraries) = loader_profile.get("libraries").and_then(serde_json::Value::as_array) {
+        add_library_jobs(libraries, root, &mut jobs)?;
+    }
+    let all_jobs: Vec<DownloadJob> = jobs.into_values().collect();
+    let pending_jobs: Vec<DownloadJob> = all_jobs.into_iter().filter(|job| !path_is_cached(job)).collect();
+    let total_files = pending_jobs.len() as u64;
+    let total_bytes = pending_jobs.iter().fold(0u64, |total, job| total.saturating_add(job.size.unwrap_or(0)));
+    emit_progress(app, InstallProgress {
+        version_id: minecraft_version.to_string(), stage: "modloader".to_string(),
+        message: format!("Bereite {loader} ({loader_id}) vor …"), current_file: String::new(),
+        completed_files: 0, total_files, bytes_downloaded: 0, total_bytes,
+        percent: if total_files == 0 { 100 } else { 0 },
+    });
+
+    let download_stream = stream::iter(pending_jobs.into_iter().map(|job| {
+        let client = client.clone();
+        async move {
+            let label = job.target.file_name().and_then(|value| value.to_str()).unwrap_or("Bibliothek").to_string();
+            let bytes = download_job(&client, &job).await?;
+            Ok::<(String, u64), String>((label, bytes))
+        }
+    })).buffer_unordered(DOWNLOAD_CONCURRENCY);
+    futures_util::pin_mut!(download_stream);
+    let mut completed_files = 0u64;
+    let mut bytes_downloaded = 0u64;
+    while let Some(result) = download_stream.next().await {
+        let (current_file, bytes) = result?;
+        completed_files += 1;
+        bytes_downloaded = bytes_downloaded.saturating_add(bytes);
+        let percent = if total_files == 0 { 100 } else { ((completed_files * 100) / total_files).min(100) as u8 };
+        emit_progress(app, InstallProgress {
+            version_id: minecraft_version.to_string(), stage: "modloader".to_string(),
+            message: format!("{loader}: {completed_files} von {total_files} Bibliotheken geladen"), current_file,
+            completed_files, total_files, bytes_downloaded, total_bytes, percent,
+        });
+    }
+
+    let profile_dir = root.join("instances").join(profile_id).join(".shadxw").join("loaders");
+    fs::create_dir_all(&profile_dir)
+        .map_err(|error| format!("{loader}-Profilordner konnte nicht erstellt werden: {error}"))?;
+    let safe_loader = loader.to_ascii_lowercase();
+    let metadata_path = profile_dir.join(format!("{safe_loader}-{minecraft_version}.json"));
+    let temporary_path = metadata_path.with_extension("json.tmp");
+    let metadata_bytes = serde_json::to_vec_pretty(&loader_profile).map_err(|error| error.to_string())?;
+    fs::write(&temporary_path, metadata_bytes)
+        .map_err(|error| format!("{loader}-Startprofil konnte nicht gespeichert werden: {error}"))?;
+    if metadata_path.exists() {
+        fs::remove_file(&metadata_path).map_err(|error| error.to_string())?;
+    }
+    fs::rename(&temporary_path, &metadata_path)
+        .map_err(|error| format!("{loader}-Startprofil konnte nicht finalisiert werden: {error}"))?;
+
+    emit_progress(app, InstallProgress {
+        version_id: minecraft_version.to_string(), stage: "modloader-complete".to_string(),
+        message: format!("{loader} ist für Minecraft {minecraft_version} bereit."), current_file: String::new(),
+        completed_files: total_files, total_files, bytes_downloaded, total_bytes, percent: 100,
+    });
+    Ok(loader_profile)
+}
+
+fn merge_modloader_metadata(
+    vanilla_metadata: &mut serde_json::Value,
+    loader_profile: &serde_json::Value,
+) -> Result<(), String> {
+    let vanilla_object = vanilla_metadata.as_object_mut()
+        .ok_or_else(|| "Minecraft-Versionsmetadaten sind kein JSON-Objekt.".to_string())?;
+
+    if let Some(loader_id) = loader_profile.get("id") {
+        vanilla_object.insert("id".to_string(), loader_id.clone());
+    }
+    if let Some(main_class) = loader_profile.get("mainClass") {
+        vanilla_object.insert("mainClass".to_string(), main_class.clone());
+    }
+
+    let vanilla_libraries = vanilla_object.entry("libraries".to_string())
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let vanilla_libraries = vanilla_libraries.as_array_mut()
+        .ok_or_else(|| "Minecraft-Bibliotheken haben ein ungültiges Format.".to_string())?;
+    if let Some(loader_libraries) = loader_profile.get("libraries").and_then(serde_json::Value::as_array) {
+        let mut known_names: std::collections::HashSet<String> = vanilla_libraries.iter()
+            .filter_map(|library| library.get("name").and_then(serde_json::Value::as_str).map(str::to_string))
+            .collect();
+        for library in loader_libraries {
+            let name = library.get("name").and_then(serde_json::Value::as_str).unwrap_or_default();
+            if name.is_empty() || known_names.insert(name.to_string()) {
+                vanilla_libraries.push(library.clone());
+            }
+        }
+    }
+
+    if let Some(loader_arguments) = loader_profile.get("arguments").and_then(serde_json::Value::as_object) {
+        let arguments = vanilla_object.entry("arguments".to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        let arguments = arguments.as_object_mut()
+            .ok_or_else(|| "Startargumente haben ein ungültiges Format.".to_string())?;
+        for key in ["jvm", "game"] {
+            if let Some(loader_values) = loader_arguments.get(key).and_then(serde_json::Value::as_array) {
+                let target = arguments.entry(key.to_string())
+                    .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+                let target = target.as_array_mut()
+                    .ok_or_else(|| format!("{key}-Startargumente haben ein ungültiges Format."))?;
+                target.extend(loader_values.iter().cloned());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
+    let state = read_state(&app)?;
+    let profile = state.profiles.iter()
+        .find(|profile| profile.id == state.active_profile_id)
+        .ok_or_else(|| "Aktives Profil wurde nicht gefunden.".to_string())?;
+    let root = game_root(&app)?;
+    let version_id = if profile.version == "latest-release" {
+        let client = http_client()?;
+        let bytes = get_bytes(&client, VERSION_MANIFEST_URL).await?;
+        let manifest: VersionManifest = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Mojang-Versionsmanifest ist ungültig: {error}"))?;
+        manifest.versions.iter().find(|version| version.version_type == "release")
+            .map(|version| version.id.clone())
+            .ok_or_else(|| "Aktuelle Release-Version konnte nicht gefunden werden.".to_string())?
+    } else {
+        profile.version.clone()
+    };
+    let version_dir = root.join("versions").join(&version_id);
+    if !version_dir.join("shadxw-install.json").is_file() {
+        return Err(format!("Minecraft {version_id} ist noch nicht installiert. Installiere die Version zuerst."));
+    }
+    let metadata_path = version_dir.join(format!("{version_id}.json"));
+    let metadata_bytes = fs::read(&metadata_path)
+        .map_err(|error| format!("Minecraft-Metadaten konnten nicht gelesen werden: {error}"))?;
+    let mut metadata: serde_json::Value = serde_json::from_slice(&metadata_bytes)
+        .map_err(|error| format!("Minecraft-Metadaten sind ungültig: {error}"))?;
+
+    let session = auth::get_fresh_minecraft_session().await?;
+    if profile.loader == "Fabric" || profile.loader == "Quilt" {
+        let loader_profile = prepare_modloader_profile(
+            &app, &root, &profile.id, &profile.loader, &version_id
+        ).await?;
+        merge_modloader_metadata(&mut metadata, &loader_profile)?;
+    } else if profile.loader != "Vanilla" {
+        return Err(format!("{} wird noch nicht direkt gestartet. Bereits unterstützt werden Vanilla, Fabric und Quilt. Forge/NeoForge folgen mit ihren offiziellen Installer-Prozessoren.", profile.loader));
+    }
+
+    let launch_version_name = metadata.get("id").and_then(serde_json::Value::as_str)
+        .unwrap_or(&version_id).to_string();
+    let java_major = metadata.pointer("/javaVersion/majorVersion").and_then(|value| value.as_u64()).unwrap_or(8);
+    let java_path = ensure_java_runtime(&app, &root, java_major, &version_id).await?;
+    let natives_dir = extract_native_libraries(&metadata, &root, &version_id)?;
+    let classpath = build_classpath(&metadata, &root, &version_id)?;
+    let game_dir = root.join("instances").join(&profile.id);
+    fs::create_dir_all(&game_dir)
+        .map_err(|error| format!("Profil-Spielordner konnte nicht erstellt werden: {error}"))?;
+    for folder in ["mods", "config", "shaderpacks", "resourcepacks", "screenshots", "logs", "saves"] {
+        fs::create_dir_all(game_dir.join(folder)).map_err(|error| error.to_string())?;
+    }
+
+    let assets_root = root.join("assets");
+    let assets_index = metadata.pointer("/assetIndex/id").and_then(|value| value.as_str())
+        .or_else(|| metadata.get("assets").and_then(|value| value.as_str())).unwrap_or("legacy").to_string();
+    let version_type = metadata.get("type").and_then(|value| value.as_str()).unwrap_or("release").to_string();
+    let logging_path = metadata.pointer("/logging/client/file/id").and_then(|value| value.as_str())
+        .map(|id| root.join("assets").join("log_configs").join(id));
+    let mut replacements = HashMap::<String, String>::new();
+    replacements.insert("auth_player_name".into(), session.account.username.clone());
+    replacements.insert("version_name".into(), launch_version_name.clone());
+    replacements.insert("game_directory".into(), game_dir.to_string_lossy().to_string());
+    replacements.insert("assets_root".into(), assets_root.to_string_lossy().to_string());
+    replacements.insert("assets_index_name".into(), assets_index.clone());
+    replacements.insert("auth_uuid".into(), session.account.uuid.clone());
+    replacements.insert("auth_access_token".into(), session.access_token.clone());
+    replacements.insert("user_type".into(), "msa".into());
+    replacements.insert("version_type".into(), version_type);
+    replacements.insert("natives_directory".into(), natives_dir.to_string_lossy().to_string());
+    replacements.insert("launcher_name".into(), "Shadxw".into());
+    replacements.insert("launcher_version".into(), "0.5.5".into());
+    replacements.insert("classpath".into(), classpath.clone());
+    replacements.insert("classpath_separator".into(), ";".into());
+    replacements.insert("library_directory".into(), root.join("libraries").to_string_lossy().to_string());
+    replacements.insert("clientid".into(), session.client_id.clone());
+    replacements.insert("auth_xuid".into(), session.account.xuid.clone().unwrap_or_default());
+    replacements.insert("user_properties".into(), "{}".into());
+    replacements.insert("resolution_width".into(), "854".into());
+    replacements.insert("resolution_height".into(), "480".into());
+    if let Some(path) = logging_path {
+        replacements.insert("path".into(), path.to_string_lossy().to_string());
+    }
+
+    let mut jvm_arguments = expand_argument_list(metadata.pointer("/arguments/jvm"));
+    if let Some(logging_argument) = metadata.pointer("/logging/client/argument").and_then(|value| value.as_str()) {
+        if !jvm_arguments.iter().any(|argument| argument == logging_argument) {
+            jvm_arguments.push(logging_argument.to_string());
+        }
+    }
+    if jvm_arguments.is_empty() {
+        jvm_arguments = vec!["-Djava.library.path=${natives_directory}".into(), "-cp".into(), "${classpath}".into()];
+    } else if !jvm_arguments.iter().any(|argument| argument == "-cp" || argument == "-classpath") {
+        jvm_arguments.push("-cp".into());
+        jvm_arguments.push("${classpath}".into());
+    }
+    if !jvm_arguments.iter().any(|argument| argument.starts_with("-Xmx")) {
+        jvm_arguments.push("-Xmx2G".into());
+    }
+    let mut args: Vec<String> = jvm_arguments.iter().map(|arg| substitute_argument(arg, &replacements)).collect();
+
+    let main_class = metadata.get("mainClass").and_then(|value| value.as_str())
+        .ok_or_else(|| "Minecraft-Metadaten enthalten keine mainClass.".to_string())?;
+    args.push(main_class.to_string());
+
+    let mut game_arguments = if metadata.pointer("/arguments/game").is_some() {
+        expand_argument_list(metadata.pointer("/arguments/game"))
+    } else {
+        metadata.get("minecraftArguments").and_then(|value| value.as_str())
+            .unwrap_or_default().split_whitespace().map(str::to_string).collect()
+    };
+    if game_arguments.is_empty() {
+        return Err("Minecraft-Metadaten enthalten keine Startargumente.".to_string());
+    }
+    args.extend(game_arguments.drain(..).map(|arg| substitute_argument(&arg, &replacements)));
+
+    let logs_dir = game_dir.join("logs");
+    fs::create_dir_all(&logs_dir).map_err(|error| error.to_string())?;
+    let log_file = fs::OpenOptions::new().create(true).append(true).open(logs_dir.join("shadxw-launch.log"))
+        .map_err(|error| format!("Minecraft-Logdatei konnte nicht geöffnet werden: {error}"))?;
+    let stderr_file = log_file.try_clone().map_err(|error| error.to_string())?;
+    let mut command = Command::new(&java_path);
+    command.args(&args)
+        .current_dir(&game_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(stderr_file));
+    let child = command.spawn()
+        .map_err(|error| format!("Minecraft konnte nicht gestartet werden: {error}. Logdatei: {}", logs_dir.join("shadxw-launch.log").display()))?;
+
+    Ok(LaunchResult {
+        version_id,
+        profile_name: profile.name.clone(),
+        java_path: java_path.to_string_lossy().to_string(),
+        process_id: child.id(),
+    })
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            get_app_state,
+            create_profile,
+            delete_profile,
+            set_active_profile,
+            set_profile_version,
+            save_settings,
+            get_minecraft_versions,
+            get_installed_minecraft_versions,
+            install_minecraft_version,
+            auth::begin_login,
+            auth::poll_login,
+            auth::cancel_login,
+            auth::get_account_status,
+            auth::get_auth_diagnostics_path,
+            auth::logout,
+            launch_minecraft
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Shadxw");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{safe_relative_path, sha1_hex, VersionManifest};
+
+    #[test]
+    fn parses_mojang_version_manifest_entries() {
+        let payload = r#"{
+            "latest": {"release": "1.21.4", "snapshot": "24w10a"},
+            "versions": [{
+                "id": "1.21.4",
+                "type": "release",
+                "url": "https://piston-meta.mojang.com/v1/packages/example/1.21.4.json",
+                "time": "2024-12-03T12:00:00+00:00",
+                "releaseTime": "2024-12-03T12:00:00+00:00",
+                "sha1": "0123456789abcdef0123456789abcdef01234567",
+                "complianceLevel": 1
+            }]
+        }"#;
+        let manifest: VersionManifest = serde_json::from_str(payload)
+            .expect("Mojang version manifest entry should deserialize");
+        assert_eq!(manifest.versions.len(), 1);
+        assert_eq!(manifest.versions[0].id, "1.21.4");
+        assert_eq!(manifest.versions[0].version_type, "release");
+        assert_eq!(manifest.versions[0].sha1.as_deref(), Some("0123456789abcdef0123456789abcdef01234567"));
+    }
+
+    #[test]
+    fn rejects_paths_that_escape_the_game_directory() {
+        assert!(safe_relative_path("libraries/com/example/file.jar").is_ok());
+        assert!(safe_relative_path("../../outside.exe").is_err());
+        assert!(safe_relative_path("C:\\outside.exe").is_err());
+    }
+
+    #[test]
+    fn encodes_modloader_url_path_segments() {
+        assert_eq!(super::encode_path_segment("0.15.11+build.2"), "0.15.11%2Bbuild.2");
+        assert_eq!(super::encode_path_segment("1.21.4"), "1.21.4");
+    }
+
+    #[test]
+    fn merges_fabric_profile_into_vanilla_launch_metadata() {
+        let mut vanilla = serde_json::json!({
+            "id": "1.21.4",
+            "mainClass": "net.minecraft.client.main.Main",
+            "libraries": [{ "name": "org.example:base:1.0" }],
+            "arguments": { "jvm": ["-Xmx2G"], "game": ["--username", "${auth_player_name}"] }
+        });
+        let loader = serde_json::json!({
+            "id": "fabric-loader-0.16.9-1.21.4",
+            "mainClass": "net.fabricmc.loader.impl.launch.knot.KnotClient",
+            "libraries": [{ "name": "net.fabricmc:fabric-loader:0.16.9" }],
+            "arguments": { "jvm": ["-Dfabric.test=true"], "game": ["--fabric-loader"] }
+        });
+        super::merge_modloader_metadata(&mut vanilla, &loader).expect("loader metadata should merge");
+        assert_eq!(vanilla.get("id").and_then(serde_json::Value::as_str), Some("fabric-loader-0.16.9-1.21.4"));
+        assert_eq!(vanilla.get("mainClass").and_then(serde_json::Value::as_str), Some("net.fabricmc.loader.impl.launch.knot.KnotClient"));
+        assert_eq!(vanilla.pointer("/libraries").and_then(serde_json::Value::as_array).map(Vec::len), Some(2));
+        assert_eq!(vanilla.pointer("/arguments/jvm").and_then(serde_json::Value::as_array).map(Vec::len), Some(2));
+        assert_eq!(vanilla.pointer("/arguments/game").and_then(serde_json::Value::as_array).map(Vec::len), Some(3));
+    }
+
+    #[test]
+    fn computes_sha1_hashes() {
+        assert_eq!(sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    }
+}

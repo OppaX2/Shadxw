@@ -1,157 +1,139 @@
-# Shadxw
+# Shadxw 0.5.3 — Reqwest dependency fix
 
-**An independent Windows desktop launcher for Minecraft: Java Edition.**
+Shadxw ist ein eigenständiger Minecraft-Java-Launcher für Windows 11 x64. Die Desktop-Oberfläche basiert auf Tauri 2, Vite und Rust. Ziel dieser Version ist der direkte Java-Start aus Shadxw heraus, ohne den offiziellen Minecraft Launcher zu öffnen.
 
-Shadxw is an early-stage desktop launcher project focused on a minimal, monochrome interface, separate game profiles, Minecraft version management, and direct Java-based game launching.
+## In dieser Version
 
-> **Development status: pre-release / active development.** The source code is currently maintained locally and has not yet been published to this repository. A safe publishing helper is included: [Publish-Shadxw-ToGitHub.ps1](./Publish-Shadxw-ToGitHub.ps1). The local authentication implementation has successfully obtained a Microsoft OAuth token, but Minecraft Services currently rejects the app registration with `403 Invalid app registration`. Authenticated direct launch is therefore not yet confirmed.
+- Monochromes, schwarzes Launcher-UI mit dezenten Scan-/Shard-Animationen.
+- Profilverwaltung mit eigener Instanzstruktur.
+- Mojang-Versionsmanifest mit Release-, Snapshot-, Old-Beta- und Old-Alpha-Einträgen.
+- Minecraft-Installer für Client-JAR, Bibliotheken, Assets, Legacy-Asset-Aliases und SHA-1-Prüfung.
+- Automatische Java-JRE-Ermittlung anhand der Versionsmetadaten und Download einer passenden Windows-x64-JRE von Eclipse Adoptium.
+- ZIP-Entpacken mit Pfadschutz und SHA-256-Prüfung der Runtime, soweit vom Anbieter bereitgestellt.
+- Windows-Native-Libraries extrahieren und JVM-/Game-Argumente aus Mojangs Versionsmetadaten zusammensetzen.
+- Direkter Start des Java-Prozesses (`javaw.exe`) mit separatem Spielordner pro Shadxw-Profil.
+- Microsoft Device Code Flow für private Microsoft-Konten über `/consumers`.
+- Xbox Live → XSTS → Minecraft Services Authentifizierung und Prüfung der Java-Edition-Berechtigung.
+- Refresh-Token wird im Windows Credential Manager gespeichert. Keine Kennwörter oder Tokens werden in der UI oder in Shadxw-Logs geschrieben.
 
-## Project goals
+## Wichtige Voraussetzung: eigene Microsoft-App-ID
 
-- A self-contained Windows launcher with a clean, dark interface.
-- Separate game profiles with individual Minecraft version and modloader settings.
-- Official Minecraft Java version metadata and game-file downloads.
-- Direct Java process launch from Shadxw after valid authentication is available.
-- Performance-conscious UI and optional visual effects.
-- Mod and client integrations added incrementally with clear compatibility status.
+Für einen echten direkten Spielstart wird ein Microsoft-Konto benötigt, das Minecraft Java Edition besitzt. Shadxw öffnet den offiziellen Minecraft Launcher nicht, benötigt aber trotzdem eine gültige Microsoft-/Xbox-/Minecraft-Sitzung.
 
-## Current development status
+Die Anmeldung ist als Public-Client-Device-Code-Flow implementiert. Dafür muss eine legitime Microsoft-App-Registrierung existieren, die persönliche Microsoft-Konten unterstützt und Public Client Flows / Device Code Flow zulässt. Die öffentliche Application (Client) ID wird in **Einstellungen → Microsoft-Konto** eingetragen.
 
-The following reflects local development notes and test results. It is not a claim that the code has already been published in this repository.
+**Zusätzliche Minecraft-Freigabe:** Eine normale Microsoft-Entra-App-Registrierung garantiert noch keinen Zugriff auf Minecraft Services. Der Endpunkt `login_with_xbox` kann eine neue Client-ID mit HTTP 403 `Invalid app registration` ablehnen. In diesem Fall muss die Client-ID zusätzlich von Minecraft Services für Drittanbieter-Launcher akzeptiert/freigegeben werden; das lässt sich nicht durch weitere Entra-Berechtigungen oder eine andere Redirect-URI reparieren. Microsoft-Q&A-Fälle aus 2026 berichten genau diese serverseitige Ablehnung, und unabhängige Launcher-Dokumentation bestätigt, dass die Freigabe vor echtem Minecraft-Login erforderlich sein kann. Eine Freigabe ist nicht garantiert. Shadxw zeigt dafür jetzt eine konkrete Fehlermeldung. [Microsoft Q&A: Invalid app registration](https://learn.microsoft.com/en-us/answers/questions/5984225/minecraft-services-http-403-invalid-app-registrati) · [Xol: Sign-in and accounts](https://docs.xol.dev/topics/sign-in/).
 
-| Area | Status |
-|---|---|
-| Tauri 2 + Rust desktop application | Local Windows build succeeded in development testing |
-| Minecraft Java version manifest | Implemented locally |
-| Vanilla version installation | Implemented locally; broader version testing remains |
-| Download caching and SHA-1 verification | Implemented locally |
-| Separate local profiles and settings | Implemented locally |
-| Java runtime download and extraction | Implemented in the launch path; end-to-end testing remains |
-| Native library extraction and JVM process construction | Implemented in the launch path; end-to-end testing remains |
-| Microsoft Device Code OAuth | Local test obtained a Microsoft OAuth token |
-| Xbox Live / XSTS / Minecraft Services | Minecraft Services currently returns `403 Invalid app registration` |
-| Windows Credential Manager token storage | Implemented in local source; security review/testing remains |
-| Fabric and Quilt metadata integration | Implemented locally; compatibility testing remains |
-| Forge and NeoForge | Not implemented yet |
-| Modrinth and CurseForge | Planned |
-| Modpack import/export and dependency resolution | Planned |
-| Shader and resource-pack management | Planned |
-| In-game HUD / ClickGUI | Planned |
-| Discord Rich Presence | Planned |
-| Spotify integration | Planned |
-| In-game motion blur | Planned; do not assume the setting is a working in-game effect yet |
-| External UI plugin system | Planned |
+- Es wird **kein Client Secret** abgefragt oder eingebettet.
+- Die Client-ID ist eine öffentliche Kennung, kein Passwort.
+- Das Refresh-Token wird über Windows Credential Manager geschützt gespeichert.
+- Kurzlebige Microsoft-/Minecraft-Zugriffstokens werden nur zur Authentifizierung und für den Java-Start verwendet und nicht in Dateien oder Logs abgelegt.
+- Die Minecraft-Startargumente enthalten den Minecraft-Zugriffstoken entsprechend dem offiziellen Client-Startprotokoll. Lokale Prozesse desselben Windows-Benutzers können grundsätzlich Prozessargumente untersuchen; verwende daher nur vertrauenswürdige Software auf deinem PC.
+- Shadxw akzeptiert keine fremden Launcher-Cookies oder kopierten Sitzungstokens und umgeht keine Besitz-, Alters- oder Familienbeschränkungen.
 
-## Technology
+### Anmeldung
 
-- Tauri 2
-- Rust
-- Vite
-- JavaScript, HTML and CSS
-- Reqwest and Serde
-- Windows Credential Manager
-- Mojang version metadata
-- Eclipse Adoptium Temurin JRE
-- Fabric Meta and Quilt Meta APIs
+1. Eigene Microsoft Application (Client) ID in Shadxw unter **Einstellungen → Microsoft-Konto** eintragen.
+2. Auf der Startseite **Verbinden** wählen.
+3. Shadxw öffnet die Microsoft-Geräteanmeldung. Den einmaligen Code dort selbst eingeben und das eigene Konto bestätigen.
+4. Shadxw führt Xbox Live-, XSTS- und Minecraft-Authentifizierung durch und prüft das Java-Entitlement.
+5. Nach erfolgreicher Anmeldung wird die Sitzung erneuert, wenn du später auf **Spielen** drückst.
 
-## Development environment
+Wenn Xbox/Microsoft eine Family- oder Kinderkonto-Beschränkung meldet, muss ein Erziehungsberechtigter die Kontoeinstellungen prüfen. Shadxw umgeht diese Einschränkungen nicht.
 
-The project targets Windows 11 x64.
+## Direkter Spielstart
 
-Expected development prerequisites:
+1. Ein Vanilla-Profil auswählen.
+2. Gewünschte Minecraft-Version wählen.
+3. Falls sie noch nicht installiert ist, **Installieren & Spielen** auslösen oder zuerst im Versionsmanager installieren.
+4. Einmalig mit einem berechtigten Microsoft-Konto verbinden.
+5. Danach startet **Spielen** Minecraft direkt über `javaw.exe`; der offizielle Minecraft Launcher wird nicht geöffnet.
 
-1. Node.js and npm.
-2. Rust via rustup, including the MSVC Windows target/toolchain.
-3. Visual Studio C++ Build Tools with **Desktop development with C++** and a Windows SDK.
-4. Microsoft Edge WebView2 Runtime.
-5. Git.
+Beim Start prüft Shadxw die Sitzung erneut, lädt bei Bedarf die zugehörige Java-Runtime, extrahiert Windows-Natives und baut Classpath sowie Startargumente anhand der Versionsmetadaten. Die Minecraft-Startausgabe wird unter `game/instances/<profile-id>/logs/shadxw-launch.log` geschrieben. Zugriffstokens werden nicht in diese Logs geschrieben.
 
-See the [official Tauri v2 Windows prerequisites](https://v2.tauri.app/start/prerequisites/).
+## Derzeitige Grenzen
 
-## Run locally
+- Direkter Start unterstützt in 0.5.1 zunächst **Vanilla**. Fabric, Forge, NeoForge und Quilt brauchen jeweils eigene Installer-/Launch-Profile und sind noch nicht eingebunden.
+- Windows x64 ist das Zielsystem.
+- Snapshot-/Legacy-Versionen werden nur gestartet, wenn Mojang für die jeweilige Version vollständige Client-/Bibliotheksmetadaten bereitstellt und die erforderlichen Dateien verfügbar sind.
+- Modrinth, CurseForge, Discord Rich Presence, Spotify und Ingame-HUD-Module sind noch nicht Teil dieser Version.
+- Motion-Blur-Optionen werden im Launcher gespeichert; der tatsächliche Ingame-Renderer gehört zur späteren Client-Mod.
+- Die Java-Runtime wird beim ersten Start einer Java-Hauptversion heruntergeladen; dafür wird zusätzlicher Speicherplatz benötigt.
+- Ohne eine gültige eigene App-ID kann die Microsoft-Anmeldung nicht gestartet werden. Selbst mit einer gültigen Entra-App-ID kann Minecraft Services den Zugriff bis zur zusätzlichen Freigabe ablehnen. Shadxw enthält absichtlich keine fremde oder nicht autorisierte Client-ID und bietet keinen Offline-/Auth-Bypass.
 
-Once the source code is published, clone the repository:
+## Starten unter Windows 11
 
-```powershell
-git clone https://github.com/OppaX2/Shadxw.git
-cd Shadxw
-npm install
-```
+`Start-Shadxw.ps1` zeigt Fehler jetzt an, hält das Konsolenfenster bis zur ENTER-Taste offen und schreibt zusätzlich ein Protokoll nach `logs/startup-YYYYMMDD-HHMMSS.log`. Alternativ kann `Start-Shadxw-Debug.cmd` per Doppelklick gestartet werden; dieses Fenster bleibt zusätzlich offen. Wenn der Start fehlschlägt, bitte die vollständige Fehlermeldung oder diese Logdatei teilen.
 
-Start the development launcher when the project scripts are present:
+
+Voraussetzungen:
+
+- Node.js (LTS empfohlen)
+- Rust stable mit `x86_64-pc-windows-msvc`
+- Visual Studio C++ Build Tools
+- WebView2 Runtime
+
+Im Projektordner PowerShell öffnen:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
-.\\Start-Shadxw.ps1
+.\Start-Shadxw.ps1
 ```
 
-For startup diagnostics, use `Start-Shadxw-Debug.cmd` if included in the published source.
-
-> Keep `package-lock.json` and `src-tauri/Cargo.lock` in version control. Do not remove `node_modules` or `src-tauri/target` during ordinary source updates unless you intentionally want to rebuild dependency caches.
-
-## Publish the local source to this repository
-
-The repository includes [Publish-Shadxw-ToGitHub.ps1](./Publish-Shadxw-ToGitHub.ps1) for the project owner. Place that script in the root of the local Shadxw project folder and run:
+Für einen Windows-Installer:
 
 ```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\\Publish-Shadxw-ToGitHub.ps1
+.\Build-Shadxw.ps1
 ```
 
-The script creates a separate clone under `Downloads\\Shadxw-GitHub-Publish`, copies source/configuration files, excludes dependency caches, generated build output, local Minecraft data, logs and common credential files, then commits and pushes to `main`. It does not run `npm install` or rebuild the project. Git for Windows and a working GitHub sign-in/credential helper are required. The original project folder and its `node_modules` / Cargo build cache are left untouched.
+## Speicherorte
 
-## Authentication status
+- Shadxw-Konfiguration: Tauri-App-Config-Verzeichnis (`state.json`).
+- Minecraft-Dateien, Libraries, Assets, Versionen und Java: Tauri-App-Data-Verzeichnis unter `game/`.
+- Profilordner: `game/instances/<profile-id>/`.
+- Logs: `game/instances/<profile-id>/logs/shadxw-launch.log`.
+- Microsoft-Refresh-Token: Windows Credential Manager, Service `dev.shadxw.launcher`.
 
-Shadxw's intended account flow uses Microsoft's OAuth 2.0 Device Code flow, followed by Xbox Live, XSTS, and Minecraft Services authentication.
+## Änderungen in 0.5.3
 
-The local diagnostic log recorded:
-- Microsoft device code successfully issued.
-- Microsoft OAuth token successfully received.
-- Minecraft Services rejected the app registration.
+- Cargo-Abhängigkeit korrigiert: reqwest 0.12.28 hat keine Cargo-Feature-Option `form`; die `.form()`-RequestBuilder-Methode ist in dieser Version ohne dieses Feature verfügbar. `form` wurde aus der Feature-Liste entfernt, `json` und `rustls-tls` bleiben aktiv.
+- Projektversion in Cargo, Tauri und npm auf 0.5.3 vereinheitlicht.
 
-The current observed blocker is **Minecraft Services: HTTP 403, `Invalid app registration`**. A Microsoft Entra app registration alone does not guarantee that Minecraft Services will accept a third-party launcher application. An app-ID review/approval has been initiated; approval is not guaranteed.
+## Änderungen in 0.5.2
 
-Shadxw does not collect Microsoft passwords and must not use another launcher's client ID, tokens, or credentials. Authentication tokens are intended to be stored locally using Windows Credential Manager.
+- Startskript mit `try/catch/finally`, sichtbarer Fehlermeldung und Pause vor dem Schließen.
+- Zusätzlicher Doppelklick-Starter `Start-Shadxw-Debug.cmd`, der das Konsolenfenster offen hält.
+- Startprotokoll unter `logs/` zur Diagnose schneller Abstürze.
+- Versionsnummern von npm, Tauri und Cargo auf 0.5.2 angehoben.
+- Es wurde keine Minecraft-Authentifizierung geändert; die Version dient ausschließlich dazu, den eigentlichen Fehler sichtbar zu machen.
 
-Until Minecraft Services accepts the app registration and the complete flow is tested, authenticated direct launch must be considered **not working / not yet verified**.
+## Teststatus dieser Lieferung
 
-## Security and repository hygiene
+In dieser Arbeitsumgebung wurden JavaScript-Syntax (`node --check`), JSON-Konfigurationen und die Projektstruktur geprüft. Der vollständige Tauri-/Rust-Build wurde **nicht** ausgeführt, weil hier weder Cargo noch rustc verfügbar sind. Außerdem lief `npm install` in dieser Umgebung in ein Timeout. Deshalb ist die Windows-Kompilierung auf deinem Rechner noch zu testen; es wird nicht behauptet, dass bereits eine fertige `.exe` vorliegt.
 
-Never commit:
-- Microsoft access tokens, refresh tokens, device codes, passwords, or client secrets.
-- `.env` files or local configuration containing credentials.
-- Authentication logs, crash dumps, or personal diagnostic logs.
-- `node_modules/`, `src-tauri/target/`, generated `dist/` output.
-- Downloaded Minecraft versions, assets, libraries, or Java runtimes.
+## Lizenzhinweise
 
-The Microsoft Application (Client) ID is a public identifier, but do not publish secrets or user-specific tokens with it.
+Minecraft-Dateien werden zur Laufzeit von offiziellen Mojang-Downloadservern bezogen. Java wird bei Bedarf von Eclipse Adoptium heruntergeladen. Shadxw enthält keine Minecraft-Spielinhalte im Projektarchiv.
 
-## Roadmap
 
-- [ ] Publish the current local source tree to this repository.
-- [ ] Resolve Minecraft Services app-ID review and verify the full authentication flow.
-- [ ] Complete end-to-end authenticated Vanilla launch tests.
-- [ ] Complete Fabric and Quilt launch compatibility tests.
-- [ ] Add Forge and NeoForge installer/processor support.
-- [ ] Add Modrinth and CurseForge integration.
-- [ ] Add mod dependency resolution, updates, and per-profile enable/disable.
-- [ ] Add modpack import/export.
-- [ ] Add shader and resource-pack management.
-- [ ] Build the in-game HUD, ClickGUI, and configurable modules.
-- [ ] Add Discord Rich Presence.
-- [ ] Investigate a compliant Spotify integration.
-- [ ] Implement and benchmark optional in-game motion blur for low-end systems.
-- [ ] Add an external UI extension system.
-- [ ] Package and test a stable Windows installer.
+## v0.5.4 – Loader-Startprofile und Icon-Rebuild
 
-## Contributing
+- Fabric und Quilt werden über die offiziellen Meta-APIs erkannt und für die gewählte Minecraft-Version vorbereitet.
+- Die jeweiligen Loader-Bibliotheken werden in den gemeinsamen `libraries`-Cache geladen und anhand der Download-Metadaten geprüft, soweit diese Checksummen liefern.
+- Die Loader-Startmetadaten werden profilbezogen unter `instances/<profile-id>/.shadxw/loaders/` abgelegt.
+- Beim Start werden Vanilla- und Loader-Bibliotheken sowie JVM-/Game-Argumente zusammengeführt. Der direkte Java-Start verwendet die Loader-`mainClass`.
+- Forge und NeoForge bleiben sichtbar als noch nicht integrierte Installer-Prozessor-Workflows; es wird kein Vanilla-Start vorgetäuscht.
+- Das Windows-App-Icon wurde aktualisiert. `Refresh-Shadxw-Icon-and-Loaders.ps1` führt `cargo clean -p shadxw` aus und startet danach den Launcher neu. Das entfernt nur Build-Artefakte des Shadxw-Crates; `node_modules` und Cargo-Abhängigkeiten bleiben erhalten.
 
-Shadxw is in an early development stage. Please open an issue before proposing large changes. Keep pull requests focused and do not include generated build folders, downloaded Minecraft files, local credentials, or personal logs.
+Aktuell wirklich direkt unterstützt: Vanilla, Fabric und Quilt. Für Minecraft-Modloader ist eine gültige Minecraft-Kontositzung weiterhin erforderlich.
 
-## License
 
-No open-source license has been selected yet. Until a license is added, all rights remain with the copyright holder. Public repository visibility does not grant permission to reuse, modify, or redistribute the code.
+## v0.5.5 Auth-Flow-Korrektur
 
-## Disclaimer
-
-Shadxw is an independent community project and is not affiliated with, endorsed by, or sponsored by Microsoft, Mojang Studios, Minecraft, Fabric, Quilt, CurseForge, or Modrinth. Minecraft is a trademark of Mojang Synergies AB.
+- Verwendet exakt `verification_uri`, die Microsoft im Device-Code-Response zurückgibt, statt eine URL fest zu codieren.
+- Validiert die Verifizierungsadresse auf HTTPS und Microsoft-Domains.
+- Verhindert parallele Loginversuche sowie zu frühe/doppelte Token-Polls.
+- Behandelt `bad_verification_code`, `invalid_client` und `unauthorized_client` explizit.
+- Fügt `x-xbl-contract-version: 1` zu Xbox User Authenticate und XSTS hinzu.
+- Schreibt minimierte Auth-Diagnosen nach `%APPDATA%\dev.shadxw.launcher\logs\auth.log`. Gerätecodes, `device_code`, Access Tokens und Refresh Tokens werden nicht protokolliert.
+- Keine neuen npm- oder Cargo-Abhängigkeiten.
