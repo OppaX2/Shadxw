@@ -4,7 +4,7 @@
 
 Shadxw is an early-stage desktop launcher project focused on a minimal, monochrome interface, separate game profiles, Minecraft version management, and direct Java-based game launching.
 
-> **Development status: pre-release / active development.** This repository currently contains project documentation only; the launcher source code has not yet been published here. The local authentication implementation has successfully obtained a Microsoft OAuth token, but Minecraft Services currently rejects the app registration with `403 Invalid app registration`. Authenticated direct launch is therefore not yet confirmed.
+> **Development status: pre-release / active development.** The source code is currently maintained locally and has not yet been published to this repository. A safe publishing helper is included: [Publish-Shadxw-ToGitHub.ps1](./Publish-Shadxw-ToGitHub.ps1). The local authentication implementation has successfully obtained a Microsoft OAuth token, but Minecraft Services currently rejects the app registration with `403 Invalid app registration`. Authenticated direct launch is therefore not yet confirmed.
 
 ## Project goals
 
@@ -89,6 +89,17 @@ For startup diagnostics, use `Start-Shadxw-Debug.cmd` if included in the publish
 
 > Keep `package-lock.json` and `src-tauri/Cargo.lock` in version control. Do not remove `node_modules` or `src-tauri/target` during ordinary source updates unless you intentionally want to rebuild dependency caches.
 
+## Publish the local source to this repository
+
+The repository includes [Publish-Shadxw-ToGitHub.ps1](./Publish-Shadxw-ToGitHub.ps1) for the project owner. Place that script in the root of the local Shadxw project folder and run:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\\Publish-Shadxw-ToGitHub.ps1
+```
+
+The script creates a separate clone under `Downloads\\Shadxw-GitHub-Publish`, copies source/configuration files, excludes dependency caches, generated build output, local Minecraft data, logs and common credential files, then commits and pushes to `main`. It does not run `npm install` or rebuild the project. Git for Windows and a working GitHub sign-in/credential helper are required. The original project folder and its `node_modules` / Cargo build cache are left untouched.
+
 ## Authentication status
 
 Shadxw's intended account flow uses Microsoft's OAuth 2.0 Device Code flow, followed by Xbox Live, XSTS, and Minecraft Services authentication.
@@ -117,6 +128,7 @@ The Microsoft Application (Client) ID is a public identifier, but do not publish
 
 ## Roadmap
 
+- [ ] Publish the current local source tree to this repository.
 - [ ] Resolve Minecraft Services app-ID review and verify the full authentication flow.
 - [ ] Complete end-to-end authenticated Vanilla launch tests.
 - [ ] Complete Fabric and Quilt launch compatibility tests.
