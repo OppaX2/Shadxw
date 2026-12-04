@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "shadxw_companion",
+  "version": "${version}",
+  "name": "Shadxw Companion",
+  "description": "Client-side MCTiers leaderboards and configurable Shadxw HUD.",
+  "authors": ["Shadxw"],
+  "contact": {
+    "homepage": "https://github.com/OppaX2/Shadxw",
+    "sources": "https://github.com/OppaX2/Shadxw"
+  },
+  "license": "All-Rights-Reserved",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.shadxw.companion.ShadxwCompanionClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": ">=0.141.6"
+  }
+}
