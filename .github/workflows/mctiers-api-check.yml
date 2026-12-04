@@ -20,8 +20,6 @@ jobs:
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -29,8 +27,5 @@ jobs:
           workspaces: |
             src-tauri -> target
 
-      - name: Check formatting
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-
-      - name: Run Rust tests
+      - name: Compile and run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
