@@ -1,7 +1,10 @@
 package dev.shadxw.companion.gui;
 
+import dev.shadxw.companion.ShadxwCompanionClient;
 import dev.shadxw.companion.api.MctiersApi;
+import dev.shadxw.companion.config.BoardProfile;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
@@ -10,6 +13,7 @@ import net.minecraft.network.chat.Component;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletionException;
+import java.util.UUID;
 
 public final class MctiersScreen extends Screen {
     private enum View {
@@ -40,8 +44,10 @@ public final class MctiersScreen extends Screen {
                 .bounds(center - 205, 48, 132, 22).build());
         addRenderableWidget(Button.builder(Component.literal("MY STATS"), button -> loadPersonal())
                 .bounds(center - 68, 48, 100, 22).build());
+        addRenderableWidget(Button.builder(Component.literal("SAVE POSITION"), button -> saveWorldBoardPosition())
+                .bounds(center + 39, 48, 112, 22).build());
         addRenderableWidget(Button.builder(Component.literal("CLOSE"), button -> onClose())
-                .bounds(center + 39, 48, 82, 22).build());
+                .bounds(center + 156, 48, 64, 22).build());
 
         pagingButtons.clear();
         pagingButtons.add(addRenderableWidget(Button.builder(Component.literal("PREVIOUS"), button -> {
@@ -59,6 +65,44 @@ public final class MctiersScreen extends Screen {
         }).bounds(center + 109, this.height - 42, 96, 20).build()));
 
         loadOverall();
+    }
+
+
+    private void saveWorldBoardPosition() {
+        Minecraft client = Minecraft.getInstance();
+        if (client.player == null || client.level == null) {
+            status = "Join a world before saving a board position.";
+            return;
+        }
+
+        ServerData server = client.getCurrentServer();
+        String serverAddress = server == null ? "singleplayer" : server.ip;
+        BoardProfile profile = new BoardProfile();
+        profile.id = UUID.randomUUID().toString();
+        profile.displayName = "MCTiers @ "
+                + Math.round(client.player.getX()) + ", "
+                + Math.round(client.player.getY()) + ", "
+                + Math.round(client.player.getZ());
+        profile.serverAddress = serverAddress;
+        profile.dimension = client.level.dimension().location().toString();
+        profile.displayType = "world_board";
+        profile.dataView = "overall_top";
+        profile.gamemode = "overall";
+        profile.x = client.player.getX();
+        profile.y = client.player.getY();
+        profile.z = client.player.getZ();
+        profile.yaw = client.player.getYRot();
+        profile.rowCount = 10;
+
+        if (!profile.isValid()) {
+            status = "The current position could not be saved.";
+            return;
+        }
+
+        ShadxwCompanionClient.config().boardProfiles.add(profile);
+        ShadxwCompanionClient.saveConfig();
+        status = "Saved local board profile for " + serverAddress
+                + " (" + profile.dimension + "). World rendering is the next step.";
     }
 
     private void loadOverall() {
