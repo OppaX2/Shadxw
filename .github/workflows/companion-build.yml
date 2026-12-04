@@ -3,10 +3,9 @@ name: Shadxw Companion Build
 on:
   push:
     branches:
-      - feature/mctiers-api-foundation
-  pull_request:
-    branches:
       - main
+      - feature/mctiers-api-foundation
+  workflow_dispatch:
 
 concurrency:
   group: companion-build-${{ github.ref }}
