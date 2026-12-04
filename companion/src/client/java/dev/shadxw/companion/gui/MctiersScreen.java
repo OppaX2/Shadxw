@@ -3,6 +3,7 @@ package dev.shadxw.companion.gui;
 import dev.shadxw.companion.ShadxwCompanionClient;
 import dev.shadxw.companion.api.MctiersApi;
 import dev.shadxw.companion.config.BoardProfile;
+import dev.shadxw.companion.config.CompanionConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.gui.GuiGraphics;
@@ -48,6 +49,8 @@ public final class MctiersScreen extends Screen {
                 .bounds(center + 39, 48, 112, 22).build());
         addRenderableWidget(Button.builder(Component.literal("CLOSE"), button -> onClose())
                 .bounds(center + 156, 48, 64, 22).build());
+        addRenderableWidget(Button.builder(Component.literal("ENABLE HUD HERE"), button -> saveHudProfile())
+                .bounds(center - 90, 75, 180, 20).build());
 
         pagingButtons.clear();
         pagingButtons.add(addRenderableWidget(Button.builder(Component.literal("PREVIOUS"), button -> {
@@ -69,6 +72,14 @@ public final class MctiersScreen extends Screen {
 
 
     private void saveWorldBoardPosition() {
+        saveBoardProfile("world_board");
+    }
+
+    private void saveHudProfile() {
+        saveBoardProfile("hud");
+    }
+
+    private void saveBoardProfile(String displayType) {
         Minecraft client = Minecraft.getInstance();
         if (client.player == null || client.level == null) {
             status = "Join a world before saving a board position.";
@@ -85,7 +96,7 @@ public final class MctiersScreen extends Screen {
                 + Math.round(client.player.getZ());
         profile.serverAddress = serverAddress;
         profile.dimension = client.level.dimension().location().toString();
-        profile.displayType = "world_board";
+        profile.displayType = displayType;
         profile.dataView = "overall_top";
         profile.gamemode = "overall";
         profile.x = client.player.getX();
@@ -99,10 +110,18 @@ public final class MctiersScreen extends Screen {
             return;
         }
 
+        if ("hud".equals(displayType)) {
+            ShadxwCompanionClient.config().boardProfiles.removeIf(existing ->
+                    existing != null
+                            && "hud".equals(existing.displayType)
+                            && CompanionConfig.normalizeServer(existing.serverAddress)
+                                .equals(CompanionConfig.normalizeServer(serverAddress))
+                            && existing.dimension.equals(profile.dimension));
+        }
         ShadxwCompanionClient.config().boardProfiles.add(profile);
         ShadxwCompanionClient.saveConfig();
-        status = "Saved local board profile for " + serverAddress
-                + " (" + profile.dimension + "). World rendering is the next step.";
+        status = "Saved " + displayType + " profile for " + serverAddress
+                + " (" + profile.dimension + ").";
     }
 
     private void loadOverall() {
@@ -164,7 +183,7 @@ public final class MctiersScreen extends Screen {
 
         int panelWidth = Math.min(560, this.width - 32);
         int left = (this.width - panelWidth) / 2;
-        int top = 82;
+        int top = 108;
         int bottom = this.height - 55;
 
         graphics.fill(left, top, left + panelWidth, bottom, 0xE9090B0F);
