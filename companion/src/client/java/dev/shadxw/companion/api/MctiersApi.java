@@ -172,12 +172,11 @@ public final class MctiersApi {
                     continue;
                 }
                 JsonObject value = entry.getValue().getAsJsonObject();
-                String tier = value.has("tier") && !value.get("tier").isJsonNull()
-                        ? value.get("tier").getAsString() : "-";
-                String position = value.has("pos") && !value.get("pos").isJsonNull()
-                        ? value.get("pos").getAsString() : "-";
-                String detail = value.has("peak_tier") && !value.get("peak_tier").isJsonNull()
-                        ? "Peak " + value.get("peak_tier").getAsString() : "";
+                String tier = formatTier(value, "tier", "pos");
+                String position = value.has("retired") && value.get("retired").getAsBoolean()
+                        ? "Retired" : "Active";
+                String peak = formatTier(value, "peak_tier", "peak_pos");
+                String detail = "-".equals(peak) ? "" : "Peak " + peak;
                 lines.add(new PlayerStatLine(entry.getKey(), tier, position, detail));
             }
         } else if (rankings != null && rankings.isJsonArray()) {
@@ -187,6 +186,23 @@ public final class MctiersApi {
         }
 
         return List.copyOf(lines);
+    }
+
+    private static String formatTier(JsonObject object, String tierKey, String positionKey) {
+        if (object == null || !object.has(tierKey) || object.get(tierKey).isJsonNull()) {
+            return "-";
+        }
+        try {
+            int tier = object.get(tierKey).getAsInt();
+            if (tier < 1 || tier > 5) {
+                return "-";
+            }
+            int position = object.has(positionKey) && !object.get(positionKey).isJsonNull()
+                    ? object.get(positionKey).getAsInt() : 0;
+            return (position == 0 ? "HT" : "LT") + tier;
+        } catch (RuntimeException ignored) {
+            return "-";
+        }
     }
 
     private static CompletableFuture<JsonElement> get(URI uri) {
