@@ -26,7 +26,9 @@ These versions follow the official Fabric example project for Minecraft 1.21.11.
 
 - The mod is client-only. It does not need a server plugin.
 - A saved world-board profile is configuration only at this stage. The actual 3D world renderer is not implemented yet.
-- The HUD display and server/world profile editor are not implemented yet.
+- The first configurable HUD renderer is implemented for saved server/dimension profiles. The profile button currently activates an overall leaderboard panel.
+- The world-board profile model and in-game coordinate saving are implemented; the 3D billboard renderer and editor are not implemented yet.
+- Gamemode UI selection and detailed tier rendering remain future work.
 - MCTiers requests use public API v2 endpoints over HTTPS.
 - No Microsoft, Xbox, or Minecraft access token is sent to MCTiers.
 - Network work runs asynchronously and does not block the render/tick thread.
