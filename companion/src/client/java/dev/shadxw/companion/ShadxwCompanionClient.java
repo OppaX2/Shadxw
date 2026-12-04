@@ -31,7 +31,7 @@ public final class ShadxwCompanionClient implements ClientModInitializer {
         LOGGER.info("Shadxw Companion initialized. Loaded {} local board profiles.",
                 config.boardProfiles.size());
 
-        KeyMapping.Category category = KeyMapping.Category.register(
+        KeyMapping.Category category = new KeyMapping.Category(
                 Identifier.fromNamespaceAndPath(MOD_ID, "main")
         );
 
