@@ -1,0 +1,8 @@
+{
+  "key.category.shadxw_companion.main": "Shadxw",
+  "key.shadxw_companion.open_leaderboard": "Open MCTiers",
+  "screen.shadxw_companion.title": "Shadxw MCTiers",
+  "screen.shadxw_companion.loading": "Loading MCTiers data...",
+  "screen.shadxw_companion.empty": "No leaderboard data loaded.",
+  "screen.shadxw_companion.error": "Could not load MCTiers data."
+}
