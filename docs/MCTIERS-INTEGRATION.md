@@ -1,6 +1,6 @@
 # MCTiers integration plan
 
-Status: API client foundation added; user interface and Minecraft companion are not implemented yet.
+Status: API client foundation and early Fabric companion prototype added. The world-board renderer remains unfinished.
 
 ## Goals
 
@@ -47,6 +47,19 @@ Server profiles must match by normalized address and port, not by the label the 
 - The world board is local-only rendering; no server-side entities or commands are created.
 - Do not display a user's personal rankings until the player profile has been resolved. Manual name lookup remains optional.
 - The companion mod should not require the desktop application to remain open while Minecraft is running.
+
+## Current companion implementation
+
+The current Fabric prototype includes:
+
+- Right Shift opens the MCTiers screen.
+- Overall Top 100 is loaded from two 50-entry API pages.
+- A personal-stats view resolves the local Minecraft name to a public profile and then requests rankings.
+- A local HUD profile can be saved for the exact current server and dimension. A HUD renderer displays cached overall rankings only when that profile matches.
+- A world-board profile can be saved at the player's current coordinates, but no 3D world-board renderer exists yet.
+- Overall leaderboard responses are cached for two minutes and concurrent refreshes are deduplicated.
+
+The live Fabric build and Rust test workflows are still required before treating this prototype as build-verified.
 
 ## Current Rust API commands
 
