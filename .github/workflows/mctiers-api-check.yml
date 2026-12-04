@@ -1,0 +1,34 @@
+name: MCTiers API Rust checks
+
+on:
+  push:
+    branches:
+      - main
+      - feature/mctiers-api-foundation
+  workflow_dispatch:
+
+concurrency:
+  group: mctiers-api-check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust-check:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> target
+
+      - name: Compile and run Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked

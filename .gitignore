@@ -7,3 +7,8 @@ src-tauri/gen/
 *.log
 .DS_Store
 Thumbs.db
+
+# Fabric Companion build outputs
+companion/.gradle/
+companion/build/
+companion/run/

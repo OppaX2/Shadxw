@@ -1,0 +1,33 @@
+name: Shadxw Companion Build
+
+on:
+  push:
+    branches:
+      - main
+      - feature/mctiers-api-foundation
+  workflow_dispatch:
+
+concurrency:
+  group: companion-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  companion-build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25 (Gradle build toolchain)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: gradle
+
+      - name: Build Fabric companion
+        working-directory: companion
+        run: .\gradlew.bat build

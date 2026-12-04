@@ -1,4 +1,5 @@
 mod auth;
+mod mctiers;
 
 use chrono::Utc;
 use futures_util::{stream, StreamExt};
@@ -1371,6 +1372,12 @@ pub fn run() {
             auth::get_account_status,
             auth::get_auth_diagnostics_path,
             auth::logout,
+            mctiers::get_gamemodes,
+            mctiers::get_overall,
+            mctiers::get_gamemode,
+            mctiers::get_profile,
+            mctiers::get_profile_by_name,
+            mctiers::get_profile_rankings,
             launch_minecraft
         ])
         .run(tauri::generate_context!())

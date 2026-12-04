@@ -1,4 +1,4 @@
-# Shadxw 0.5.3 — Reqwest dependency fix
+# Shadxw 0.5.5 — Windows Minecraft Java Launcher
 
 Shadxw ist ein eigenständiger Minecraft-Java-Launcher für Windows 11 x64. Die Desktop-Oberfläche basiert auf Tauri 2, Vite und Rust. Ziel dieser Version ist der direkte Java-Start aus Shadxw heraus, ohne den offiziellen Minecraft Launcher zu öffnen.
 
@@ -53,7 +53,7 @@ Beim Start prüft Shadxw die Sitzung erneut, lädt bei Bedarf die zugehörige Ja
 
 ## Derzeitige Grenzen
 
-- Direkter Start unterstützt in 0.5.1 zunächst **Vanilla**. Fabric, Forge, NeoForge und Quilt brauchen jeweils eigene Installer-/Launch-Profile und sind noch nicht eingebunden.
+- Direkter Start unterstützt in 0.5.5 **Vanilla, Fabric und Quilt**. Forge und NeoForge benötigen noch eigene Installer-/Launch-Profile und werden nicht als unterstützt dargestellt.
 - Windows x64 ist das Zielsystem.
 - Snapshot-/Legacy-Versionen werden nur gestartet, wenn Mojang für die jeweilige Version vollständige Client-/Bibliotheksmetadaten bereitstellt und die erforderlichen Dateien verfügbar sind.
 - Modrinth, CurseForge, Discord Rich Presence, Spotify und Ingame-HUD-Module sind noch nicht Teil dieser Version.
@@ -137,3 +137,22 @@ Aktuell wirklich direkt unterstützt: Vanilla, Fabric und Quilt. Für Minecraft-
 - Fügt `x-xbl-contract-version: 1` zu Xbox User Authenticate und XSTS hinzu.
 - Schreibt minimierte Auth-Diagnosen nach `%APPDATA%\dev.shadxw.launcher\logs\auth.log`. Gerätecodes, `device_code`, Access Tokens und Refresh Tokens werden nicht protokolliert.
 - Keine neuen npm- oder Cargo-Abhängigkeiten.
+
+
+## MCTiers API v2 foundation
+
+The development branch `feature/mctiers-api-foundation` adds an isolated Rust client for the public MCTiers API v2. It does not depend on Microsoft or Minecraft authentication and can therefore be developed while the Minecraft AppID review is pending.
+
+Available Tauri commands:
+
+- `mctiers::get_gamemodes` — list public gamemodes.
+- `mctiers::get_overall` — retrieve the overall leaderboard with pagination.
+- `mctiers::get_gamemode` — retrieve a gamemode leaderboard grouped by tier.
+- `mctiers::get_profile` and `mctiers::get_profile_by_name` — retrieve a public player profile.
+- `mctiers::get_profile_rankings` — retrieve a player's public rankings.
+
+The client uses HTTPS, short request timeouts, response-size limits, validated path parameters, and the documented maximum of 50 results per request. It does not send Microsoft or Minecraft access tokens to MCTiers and does not require an MCTiers API key.
+
+This is API groundwork only: it does not yet add a user-facing leaderboard screen or an in-game HUD. The planned Fabric/Quilt companion will implement its own Java HTTP client against the same public API, with per-server/world display profiles and local-only rendering.
+
+See [docs/MCTIERS-INTEGRATION.md](docs/MCTIERS-INTEGRATION.md) for the initial implementation contract.
