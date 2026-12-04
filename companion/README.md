@@ -5,7 +5,8 @@ Client-side Fabric mod for Shadxw. This project is separate from the desktop lau
 ## Development target
 
 - Minecraft Java Edition 1.21.11
-- Java 21
+- Minecraft runtime: Java 21
+- Build toolchain: Java 25 (required by the current Fabric Loom plugin)
 - Fabric Loader 0.20.1
 - Fabric API 0.141.6+1.21.11
 - Fabric Loom 1.19-SNAPSHOT
@@ -33,7 +34,7 @@ These versions follow the official Fabric example project for Minecraft 1.21.11.
 
 ## Build on Windows
 
-Install JDK 21, then open PowerShell in this directory:
+Install JDK 25 for building (the mod itself targets Java 21), then open PowerShell in this directory:
 
 ```powershell
 java -version
