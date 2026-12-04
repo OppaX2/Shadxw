@@ -2,7 +2,8 @@
 //!
 //! This module intentionally contains no Minecraft authentication. MCTiers
 //! public leaderboard/profile data can be loaded while the Microsoft AppID
-//! review is pending. The companion mod can reuse the same endpoint contract.
+//! review is pending. The Java companion mod will use the same documented
+//! HTTP endpoints through its own client implementation.
 
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,7 @@ const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_OFFSET: u32 = 100_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "snake_case")]
 pub struct GameModeInfo {
     pub title: Option<String>,
     pub info_text: Option<String>,
