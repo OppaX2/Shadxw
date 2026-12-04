@@ -24,6 +24,13 @@ public final class MctiersApi {
     private static final String USER_AGENT = "Shadxw-Companion/0.1.0 (+https://github.com/OppaX2/Shadxw)";
     private static final int PAGE_SIZE = 50;
     private static final int MAX_RESPONSE_CHARS = 2 * 1024 * 1024;
+    private static final long OVERALL_CACHE_MILLIS = Duration.ofMinutes(2).toMillis();
+    private static final Object OVERALL_LOCK = new Object();
+    private static volatile CachedOverall overallCache;
+    private static CompletableFuture<List<OverallEntry>> overallInFlight;
+
+    private record CachedOverall(List<OverallEntry> entries, long loadedAtMillis) {
+    }
 
     private static final HttpClient CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(8))
@@ -43,14 +50,49 @@ public final class MctiersApi {
     }
 
     public static CompletableFuture<List<OverallEntry>> fetchOverallTop100() {
-        CompletableFuture<List<OverallEntry>> first = fetchOverallPage(0);
-        CompletableFuture<List<OverallEntry>> second = fetchOverallPage(50);
-        return first.thenCombine(second, (pageOne, pageTwo) -> {
-            List<OverallEntry> combined = new ArrayList<>(100);
-            combined.addAll(pageOne);
-            combined.addAll(pageTwo);
-            return List.copyOf(combined.subList(0, Math.min(100, combined.size())));
-        });
+        long now = System.currentTimeMillis();
+        CachedOverall cached = overallCache;
+        if (cached != null && now - cached.loadedAtMillis() < OVERALL_CACHE_MILLIS) {
+            return CompletableFuture.completedFuture(cached.entries());
+        }
+
+        synchronized (OVERALL_LOCK) {
+            cached = overallCache;
+            now = System.currentTimeMillis();
+            if (cached != null && now - cached.loadedAtMillis() < OVERALL_CACHE_MILLIS) {
+                return CompletableFuture.completedFuture(cached.entries());
+            }
+            if (overallInFlight != null) {
+                return overallInFlight;
+            }
+
+            CompletableFuture<List<OverallEntry>> first = fetchOverallPage(0);
+            CompletableFuture<List<OverallEntry>> second = fetchOverallPage(50);
+            CompletableFuture<List<OverallEntry>> request = first.thenCombine(second, (pageOne, pageTwo) -> {
+                List<OverallEntry> combined = new ArrayList<>(100);
+                combined.addAll(pageOne);
+                combined.addAll(pageTwo);
+                return List.copyOf(combined.subList(0, Math.min(100, combined.size())));
+            });
+            overallInFlight = request;
+            request.whenComplete((entries, error) -> {
+                synchronized (OVERALL_LOCK) {
+                    if (error == null) {
+                        overallCache = new CachedOverall(entries, System.currentTimeMillis());
+                    }
+                    if (overallInFlight == request) {
+                        overallInFlight = null;
+                    }
+                }
+            });
+            return request;
+        }
+    }
+
+    /** Returns the last good public leaderboard snapshot without performing I/O. */
+    public static List<OverallEntry> cachedOverallTop100() {
+        CachedOverall cached = overallCache;
+        return cached == null ? List.of() : cached.entries();
     }
 
     private static CompletableFuture<List<OverallEntry>> fetchOverallPage(int offset) {
