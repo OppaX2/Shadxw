@@ -3,10 +3,9 @@ name: MCTiers API Rust checks
 on:
   push:
     branches:
-      - feature/mctiers-api-foundation
-  pull_request:
-    branches:
       - main
+      - feature/mctiers-api-foundation
+  workflow_dispatch:
 
 concurrency:
   group: mctiers-api-check-${{ github.ref }}
