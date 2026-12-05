@@ -11,6 +11,7 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    sync::mpsc,
     fs,
     io::{self, Cursor, Read},
     path::{Component, Path, PathBuf},
@@ -1548,10 +1549,9 @@ async fn resolve_official_installer(
                 .ok_or_else(|| "Forge-Promotionsdaten enthalten keine Versionsliste.".to_string())?;
             let recommended_key = format!("{minecraft_version}-recommended");
             let latest_key = format!("{minecraft_version}-latest");
-            let forge_version = promos.get(&recommended_key).and_then(serde_json::Value::as_str)
-                .or_else(|| promos.get(&latest_key).and_then(serde_json::Value::as_str))
-                .map(str::to_string)
-                .or_else(|| None);
+            let forge_version = promos.get(recommended_key.as_str()).and_then(serde_json::Value::as_str)
+                .or_else(|| promos.get(latest_key.as_str()).and_then(serde_json::Value::as_str))
+                .map(str::to_string);
 
             let forge_version = match forge_version {
                 Some(version) => version,
@@ -1880,29 +1880,27 @@ async fn prepare_modloader_profile(
     Ok(loader_profile)
 }
 
-fn set_discord_activity(application_id: &str, profile_name: &str, version: &str) {
+fn run_discord_activity(
+    application_id: &str,
+    profile_name: &str,
+    version: &str,
+    stop: mpsc::Receiver<()>,
+) {
     if application_id.is_empty() {
         return;
     }
     let mut client = DiscordIpcClient::new(application_id);
-    if client.connect().is_ok() {
-        let payload = activity::Activity::new()
-            .details(format!("Minecraft Java {version}"))
-            .state(format!("Profil: {profile_name}"));
-        let _ = client.set_activity(payload);
-        let _ = client.close();
-    }
-}
-
-fn clear_discord_activity(application_id: &str) {
-    if application_id.is_empty() {
+    if client.connect().is_err() {
         return;
     }
-    let mut client = DiscordIpcClient::new(application_id);
-    if client.connect().is_ok() {
-        let _ = client.clear_activity();
-        let _ = client.close();
-    }
+    let payload = activity::Activity::new()
+        .details(format!("Minecraft Java {version}"))
+        .state(format!("Profil: {profile_name}"));
+    let _ = client.set_activity(payload);
+    // Keep the IPC connection alive for the lifetime of the Minecraft process.
+    let _ = stop.recv();
+    let _ = client.clear_activity();
+    let _ = client.close();
 }
 
 fn merge_modloader_metadata(
@@ -1933,6 +1931,13 @@ fn merge_modloader_metadata(
                 vanilla_libraries.push(library.clone());
             }
         }
+    }
+
+    if let Some(legacy_arguments) = loader_profile.get("minecraftArguments").and_then(serde_json::Value::as_str) {
+        if let Some(arguments) = vanilla_object.get_mut("arguments").and_then(serde_json::Value::as_object_mut) {
+            arguments.remove("game");
+        }
+        vanilla_object.insert("minecraftArguments".to_string(), serde_json::Value::String(legacy_arguments.to_string()));
     }
 
     if let Some(loader_arguments) = loader_profile.get("arguments").and_then(serde_json::Value::as_object) {
@@ -1998,13 +2003,13 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
         .map_err(|error| format!("Minecraft-Metadaten sind ungültig: {error}"))?;
 
     let session = auth::get_fresh_minecraft_session().await?;
-    if profile.loader == "Fabric" || profile.loader == "Quilt" {
+    if matches!(profile.loader.as_str(), "Fabric" | "Quilt" | "Forge" | "NeoForge") {
         let loader_profile = prepare_modloader_profile(
             &app, &root, &profile.id, &profile.loader, &version_id
         ).await?;
         merge_modloader_metadata(&mut metadata, &loader_profile)?;
     } else if profile.loader != "Vanilla" {
-        return Err(format!("{} wird noch nicht direkt gestartet. Bereits unterstützt werden Vanilla, Fabric und Quilt. Forge/NeoForge folgen mit ihren offiziellen Installer-Prozessoren.", profile.loader));
+        return Err(format!("Unbekannter Modloader: {}", profile.loader));
     }
 
     let launch_version_name = metadata.get("id").and_then(serde_json::Value::as_str)
@@ -2123,12 +2128,16 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
     let app_for_exit = app.clone();
     let log_path_for_exit = log_path.to_string_lossy().to_string();
     let discord_application_id = state.settings.discord_application_id.clone();
-    if !discord_application_id.is_empty() {
+    let discord_stop_sender = if discord_application_id.is_empty() {
+        None
+    } else {
+        let (stop_sender, stop_receiver) = mpsc::channel();
         let discord_id = discord_application_id.clone();
         let profile_name = profile.name.clone();
         let version_name = version_id.clone();
-        std::thread::spawn(move || set_discord_activity(&discord_id, &profile_name, &version_name));
-    }
+        std::thread::spawn(move || run_discord_activity(&discord_id, &profile_name, &version_name, stop_receiver));
+        Some(stop_sender)
+    };
     std::thread::spawn(move || {
         let event = match child.wait() {
             Ok(status) => MinecraftProcessExit {
@@ -2145,8 +2154,8 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
             },
         };
         let _ = app_for_exit.emit("minecraft-process-exited", event);
-        if !discord_application_id.is_empty() {
-            std::thread::spawn(move || clear_discord_activity(&discord_application_id));
+        if let Some(stop_sender) = discord_stop_sender {
+            let _ = stop_sender.send(());
         }
     });
 
