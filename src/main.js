@@ -626,7 +626,7 @@ function settingsPage() {
           <div class="feature-note"><span>ⓘ</span><p>Shadxw erkennt jetzt den Minecraft-Prozess-Exit-Code. Spiel-Logs werden ab 10 MB automatisch rotiert; eine vorherige Datei bleibt als Backup erhalten.</p></div>
         </article>
       </div>
-      <aside class="settings-side"><div class="settings-side-card"><div class="side-orbit">S</div><div class="eyebrow">SHADXW CLIENT</div><h3>Dein Client.<br/><span>Deine Einstellungen.</span></h3><p>Diese Optionen gelten für die Launcher-Oberfläche. Ingame-Funktionen werden separat ergänzt.</p><div class="side-spec"><span>VERSION</span><strong>0.6.0 PREVIEW</strong></div><div class="side-spec"><span>FRAMEWORK</span><strong>TAURI 2 · RUST</strong></div><div class="side-spec"><span>PLATFORM</span><strong>WINDOWS 11</strong></div></div></aside>
+      <aside class="settings-side"><div class="settings-side-card"><div class="side-orbit">S</div><div class="eyebrow">SHADXW CLIENT</div><h3>Dein Client.<br/><span>Deine Einstellungen.</span></h3><p>Diese Optionen gelten für die Launcher-Oberfläche. Ingame-Funktionen werden separat ergänzt.</p><div class="side-spec"><span>VERSION</span><strong>0.7.0 PREVIEW</strong></div><div class="side-spec"><span>FRAMEWORK</span><strong>TAURI 2 · RUST</strong></div><div class="side-spec"><span>PLATFORM</span><strong>WINDOWS 11</strong></div></div></aside>
     </section>
     <div class="settings-save-bar"><span id="settings-saved-state">Änderungen werden lokal gespeichert.</span><button class="button primary" id="save-settings">Einstellungen speichern <span>→</span></button></div>
   `;
