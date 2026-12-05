@@ -332,6 +332,7 @@ async function searchCurseForgeMods() {
   const query = ($('#curseforge-query')?.value || '').trim();
   const gameVersion = selectedProfileVersion(profile);
   if (!profile) return toast('Erstelle zuerst ein Profil.', 'error');
+  if (!['Fabric', 'Quilt', 'Forge', 'NeoForge'].includes(profile.loader)) return toast('CurseForge-Mods benötigen ein Fabric-, Quilt-, Forge- oder NeoForge-Profil.', 'error');
   if (!curseforgeKeySet) return toast('Hinterlege zuerst deinen CurseForge-API-Key in den Einstellungen.', 'error');
   if (!gameVersion) return toast('Die Minecraft-Version konnte nicht aufgelöst werden.', 'error');
   if (query.length < 2) return toast('Bitte gib mindestens zwei Suchzeichen ein.', 'error');
@@ -355,6 +356,7 @@ async function searchCurseForgeMods() {
 async function installCurseForgeMod(value) {
   const profile = activeProfile();
   if (!profile) return;
+  if (!['Fabric', 'Quilt', 'Forge', 'NeoForge'].includes(profile.loader)) return toast('Wähle zuerst ein unterstütztes Modloader-Profil.', 'error');
   const [modId, fileId] = String(value).split(':').map(Number);
   if (!Number.isSafeInteger(modId) || !Number.isSafeInteger(fileId) || modId <= 0 || fileId <= 0) {
     return toast('CurseForge-Dateiauswahl ist ungültig.', 'error');
