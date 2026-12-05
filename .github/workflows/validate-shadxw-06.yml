@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/launcher-0.6-profile-editor-modrinth
+      - feature/launcher-0.7-integrations
   pull_request:
     branches:
       - main
@@ -19,7 +20,7 @@ jobs:
           node-version: 22
           cache: npm
       - name: Install launcher dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci
       - name: Build Vite frontend
         run: npm run build
 
