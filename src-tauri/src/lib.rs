@@ -1,4 +1,6 @@
 mod auth;
+mod curseforge;
+mod spotify;
 
 use chrono::Utc;
 use futures_util::{stream, StreamExt};
@@ -55,6 +57,10 @@ struct Settings {
     motion_blur_intensity: u8,
     #[serde(default)]
     microsoft_client_id: String,
+    #[serde(default)]
+    spotify_client_id: String,
+    #[serde(default)]
+    discord_application_id: String,
 }
 
 impl Default for Settings {
@@ -66,6 +72,8 @@ impl Default for Settings {
             motion_blur_quality: "performance".to_string(),
             motion_blur_intensity: 22,
             microsoft_client_id: String::new(),
+            spotify_client_id: String::new(),
+            discord_application_id: String::new(),
         }
     }
 }
@@ -394,6 +402,17 @@ fn save_settings(app: AppHandle, mut settings: Settings) -> Result<AppState, Str
         settings.motion_blur_quality = "performance".to_string();
     }
     settings.motion_blur_intensity = settings.motion_blur_intensity.clamp(5, 55);
+    if !settings.spotify_client_id.is_empty()
+        && (settings.spotify_client_id.len() != 32 || !settings.spotify_client_id.chars().all(|c| c.is_ascii_alphanumeric()))
+    {
+        return Err("Ungültige Spotify-Client-ID.".to_string());
+    }
+    if !settings.discord_application_id.is_empty()
+        && (!(17..=20).contains(&settings.discord_application_id.len())
+            || !settings.discord_application_id.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Err("Die Discord Application ID muss aus 17 bis 20 Ziffern bestehen.".to_string());
+    }
     let mut state = read_state(&app)?;
     state.settings = settings;
     write_state(&app, &state)?;
@@ -1737,6 +1756,15 @@ pub fn run() {
             get_installed_minecraft_versions,
             install_minecraft_version,
             search_modrinth_projects,
+            curseforge::curseforge_has_api_key,
+            curseforge::curseforge_set_api_key,
+            curseforge::curseforge_clear_api_key,
+            curseforge::search_curseforge_mods,
+            curseforge::install_curseforge_mod,
+            spotify::spotify_is_connected,
+            spotify::spotify_begin_login,
+            spotify::spotify_disconnect,
+            spotify::spotify_current_track,
             list_profile_mods,
             remove_profile_mod,
             install_modrinth_project,
