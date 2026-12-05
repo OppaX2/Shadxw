@@ -3,6 +3,8 @@ name: Build Shadxw Windows Installer
 on:
   workflow_dispatch:
   push:
+    branches:
+      - feature/launcher-0.7-integrations
     tags:
       - "v*"
 
@@ -23,7 +25,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install launcher dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci
 
       - name: Build Shadxw NSIS installer
         run: npm run tauri build
