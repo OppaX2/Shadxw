@@ -3,6 +3,7 @@ mod curseforge;
 mod spotify;
 
 use chrono::Utc;
+use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
 use futures_util::{stream, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -1499,6 +1500,31 @@ async fn prepare_modloader_profile(
     Ok(loader_profile)
 }
 
+fn set_discord_activity(application_id: &str, profile_name: &str, version: &str) {
+    if application_id.is_empty() {
+        return;
+    }
+    let mut client = DiscordIpcClient::new(application_id);
+    if client.connect().is_ok() {
+        let payload = activity::Activity::new()
+            .details(format!("Minecraft Java {version}"))
+            .state(format!("Profil: {profile_name}"));
+        let _ = client.set_activity(payload);
+        let _ = client.close();
+    }
+}
+
+fn clear_discord_activity(application_id: &str) {
+    if application_id.is_empty() {
+        return;
+    }
+    let mut client = DiscordIpcClient::new(application_id);
+    if client.connect().is_ok() {
+        let _ = client.clear_activity();
+        let _ = client.close();
+    }
+}
+
 fn merge_modloader_metadata(
     vanilla_metadata: &mut serde_json::Value,
     loader_profile: &serde_json::Value,
@@ -1716,6 +1742,13 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
     let process_id = child.id();
     let app_for_exit = app.clone();
     let log_path_for_exit = log_path.to_string_lossy().to_string();
+    let discord_application_id = state.settings.discord_application_id.clone();
+    if !discord_application_id.is_empty() {
+        let discord_id = discord_application_id.clone();
+        let profile_name = profile.name.clone();
+        let version_name = version_id.clone();
+        std::thread::spawn(move || set_discord_activity(&discord_id, &profile_name, &version_name));
+    }
     std::thread::spawn(move || {
         let event = match child.wait() {
             Ok(status) => MinecraftProcessExit {
@@ -1732,6 +1765,9 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
             },
         };
         let _ = app_for_exit.emit("minecraft-process-exited", event);
+        if !discord_application_id.is_empty() {
+            std::thread::spawn(move || clear_discord_activity(&discord_application_id));
+        }
     });
 
     Ok(LaunchResult {
