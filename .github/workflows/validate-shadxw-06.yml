@@ -1,4 +1,4 @@
-name: Validate Shadxw 0.6
+name: Validate Shadxw Windows Build
 
 on:
   push:
