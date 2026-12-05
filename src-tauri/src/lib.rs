@@ -1505,8 +1505,8 @@ fn encode_path_segment(value: &str) -> String {
 }
 
 fn compare_installer_versions(left: &str, right: &str) -> std::cmp::Ordering {
-    let left_parts: Vec<&str> = left.split(['.', '-']).collect();
-    let right_parts: Vec<&str> = right.split(['.', '-']).collect();
+    let left_parts: Vec<&str> = left.split(|character| character == '.' || character == '-').collect();
+    let right_parts: Vec<&str> = right.split(|character| character == '.' || character == '-').collect();
     for index in 0..left_parts.len().max(right_parts.len()) {
         let left_part = left_parts.get(index).copied().unwrap_or("0");
         let right_part = right_parts.get(index).copied().unwrap_or("0");
@@ -1542,6 +1542,14 @@ async fn resolve_official_installer(
 ) -> Result<(String, String, String), String> {
     match loader {
         "Forge" => {
+            if let Some(minor) = minecraft_version.strip_prefix("1.")
+                .and_then(|value| value.split('.').next())
+                .and_then(|value| value.parse::<u64>().ok())
+            {
+                if minor < 13 {
+                    return Err("Diese alte Forge-Version besitzt keinen unterstützten Headless-Client-Installer. Forge 1.13 und neuer werden über den offiziellen Installer vorbereitet.".to_string());
+                }
+            }
             let promotions_bytes = get_bytes(client, "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json").await?;
             let promotions: serde_json::Value = serde_json::from_slice(&promotions_bytes)
                 .map_err(|error| format!("Forge-Promotionsdaten sind ungültig: {error}"))?;
@@ -1695,7 +1703,10 @@ async fn prepare_installer_modloader_profile(
 
     let install_target = root.to_path_buf();
     let installer_path_for_thread = installer_path.clone();
-    let java_path_for_thread = java_path.clone();
+    let java_path_for_thread = java_path.parent()
+        .map(|directory| directory.join("java.exe"))
+        .filter(|candidate| candidate.is_file())
+        .unwrap_or_else(|| java_path.clone());
     let loader_arg = if loader == "NeoForge" { "--install-client".to_string() } else { "--installClient".to_string() };
     let output = tauri::async_runtime::spawn_blocking(move || {
         Command::new(java_path_for_thread)
