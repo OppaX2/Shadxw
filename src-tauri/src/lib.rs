@@ -1503,6 +1503,257 @@ fn encode_path_segment(value: &str) -> String {
     encoded
 }
 
+fn compare_installer_versions(left: &str, right: &str) -> std::cmp::Ordering {
+    let left_parts: Vec<&str> = left.split(['.', '-']).collect();
+    let right_parts: Vec<&str> = right.split(['.', '-']).collect();
+    for index in 0..left_parts.len().max(right_parts.len()) {
+        let left_part = left_parts.get(index).copied().unwrap_or("0");
+        let right_part = right_parts.get(index).copied().unwrap_or("0");
+        let left_number = left_part.chars().take_while(|character| character.is_ascii_digit())
+            .collect::<String>().parse::<u64>().unwrap_or(0);
+        let right_number = right_part.chars().take_while(|character| character.is_ascii_digit())
+            .collect::<String>().parse::<u64>().unwrap_or(0);
+        match left_number.cmp(&right_number) {
+            std::cmp::Ordering::Equal => {}
+            ordering => return ordering,
+        }
+    }
+    let left_stable = !left.contains("beta") && !left.contains("alpha") && !left.contains("rc");
+    let right_stable = !right.contains("beta") && !right.contains("alpha") && !right.contains("rc");
+    left_stable.cmp(&right_stable)
+}
+
+fn parse_maven_versions(xml: &[u8]) -> Vec<String> {
+    let Ok(xml) = std::str::from_utf8(xml) else { return Vec::new(); };
+    xml.split("<version>").skip(1)
+        .filter_map(|part| part.split("</version>").next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 80
+            && value.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '+')))
+        .map(str::to_string)
+        .collect()
+}
+
+async fn resolve_official_installer(
+    client: &Client,
+    loader: &str,
+    minecraft_version: &str,
+) -> Result<(String, String, String), String> {
+    match loader {
+        "Forge" => {
+            let promotions_bytes = get_bytes(client, "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json").await?;
+            let promotions: serde_json::Value = serde_json::from_slice(&promotions_bytes)
+                .map_err(|error| format!("Forge-Promotionsdaten sind ungültig: {error}"))?;
+            let promos = promotions.get("promos")
+                .ok_or_else(|| "Forge-Promotionsdaten enthalten keine Versionsliste.".to_string())?;
+            let recommended_key = format!("{minecraft_version}-recommended");
+            let latest_key = format!("{minecraft_version}-latest");
+            let forge_version = promos.get(&recommended_key).and_then(serde_json::Value::as_str)
+                .or_else(|| promos.get(&latest_key).and_then(serde_json::Value::as_str))
+                .map(str::to_string)
+                .or_else(|| None);
+
+            let forge_version = match forge_version {
+                Some(version) => version,
+                None => {
+                    let metadata = get_bytes(client, "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml").await
+                        .map_err(|error| format!("Keine Forge-Promotion für Minecraft {minecraft_version} und Maven-Metadaten nicht verfügbar: {error}"))?;
+                    let prefix = format!("{minecraft_version}-");
+                    let mut matching: Vec<String> = parse_maven_versions(&metadata).into_iter()
+                        .filter_map(|value| value.strip_prefix(&prefix).map(str::to_string))
+                        .collect();
+                    matching.sort_by(|left, right| compare_installer_versions(left, right));
+                    matching.pop().ok_or_else(|| format!("Forge bietet keine Installer-Version für Minecraft {minecraft_version} an."))?
+                }
+            };
+            let installer_id = format!("{minecraft_version}-{forge_version}");
+            let base = format!("https://maven.minecraftforge.net/net/minecraftforge/forge/{installer_id}/forge-{installer_id}-installer.jar");
+            let hash = format!("{base}.sha1");
+            Ok((installer_id, base, hash))
+        }
+        "NeoForge" => {
+            let metadata = get_bytes(client, "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml").await
+                .map_err(|error| format!("NeoForge-Maven-Metadaten konnten nicht geladen werden: {error}"))?;
+            let version_prefix = minecraft_version.strip_prefix("1.")
+                .unwrap_or(minecraft_version);
+            let mut matching: Vec<String> = parse_maven_versions(&metadata).into_iter()
+                .filter(|value| value == version_prefix || value.starts_with(&format!("{version_prefix}.")))
+                .collect();
+            matching.sort_by(|left, right| compare_installer_versions(left, right));
+            let installer_version = matching.pop()
+                .ok_or_else(|| format!("NeoForge bietet keine Installer-Version für Minecraft {minecraft_version} an."))?;
+            let base = format!("https://maven.neoforged.net/releases/net/neoforged/neoforge/{installer_version}/neoforge-{installer_version}-installer.jar");
+            let hash = format!("{base}.sha1");
+            Ok((installer_version, base, hash))
+        }
+        _ => Err(format!("Kein offizieller Installer für {loader} verfügbar.")),
+    }
+}
+
+fn find_installed_installer_profile(
+    root: &Path,
+    minecraft_version: &str,
+    loader: &str,
+) -> Result<serde_json::Value, String> {
+    let versions_dir = root.join("versions");
+    let loader_lower = loader.to_ascii_lowercase();
+    let mut candidates = Vec::<(std::time::SystemTime, serde_json::Value)>::new();
+    for entry in fs::read_dir(&versions_dir)
+        .map_err(|error| format!("Installierte Minecraft-Versionen konnten nicht gelesen werden: {error}"))?
+    {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if !entry.file_type().map_err(|error| error.to_string())?.is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().to_string();
+        let lower = id.to_ascii_lowercase();
+        if !id.starts_with(minecraft_version) || !lower.contains(&loader_lower) {
+            continue;
+        }
+        let metadata_path = entry.path().join(format!("{id}.json"));
+        let Ok(raw) = fs::read(&metadata_path) else { continue; };
+        let Ok(metadata) = serde_json::from_slice::<serde_json::Value>(&raw) else { continue; };
+        if metadata.get("mainClass").and_then(serde_json::Value::as_str).is_none() {
+            continue;
+        }
+        if metadata.get("inheritsFrom").and_then(serde_json::Value::as_str)
+            .map(|parent| parent != minecraft_version).unwrap_or(false)
+        {
+            continue;
+        }
+        let modified = fs::metadata(&metadata_path).and_then(|metadata| metadata.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        candidates.push((modified, metadata));
+    }
+    candidates.sort_by(|left, right| left.0.cmp(&right.0));
+    candidates.pop().map(|(_, metadata)| metadata)
+        .ok_or_else(|| format!("{loader}-Installer hat kein passendes Startprofil für Minecraft {minecraft_version} erzeugt."))
+}
+
+async fn prepare_installer_modloader_profile(
+    app: &AppHandle,
+    root: &Path,
+    profile_id: &str,
+    loader: &str,
+    minecraft_version: &str,
+) -> Result<serde_json::Value, String> {
+    let client = http_client()?;
+    let profile_dir = root.join("instances").join(profile_id).join(".shadxw").join("loaders");
+    fs::create_dir_all(&profile_dir)
+        .map_err(|error| format!("Modloader-Profilordner konnte nicht erstellt werden: {error}"))?;
+    let safe_loader = loader.to_ascii_lowercase();
+    let metadata_path = profile_dir.join(format!("{safe_loader}-{minecraft_version}.json"));
+    if metadata_path.is_file() {
+        if let Ok(raw) = fs::read(&metadata_path) {
+            if let Ok(metadata) = serde_json::from_slice::<serde_json::Value>(&raw) {
+                if metadata.get("mainClass").and_then(serde_json::Value::as_str).is_some() {
+                    return Ok(metadata);
+                }
+            }
+        }
+    }
+
+    let vanilla_metadata_path = root.join("versions").join(minecraft_version).join(format!("{minecraft_version}.json"));
+    let vanilla_bytes = fs::read(&vanilla_metadata_path)
+        .map_err(|error| format!("Vanilla-Metadaten für den {loader}-Installer fehlen: {error}"))?;
+    let vanilla_metadata: serde_json::Value = serde_json::from_slice(&vanilla_bytes)
+        .map_err(|error| format!("Vanilla-Metadaten für den {loader}-Installer sind ungültig: {error}"))?;
+    let java_major = vanilla_metadata.pointer("/javaVersion/majorVersion")
+        .and_then(serde_json::Value::as_u64).unwrap_or(8);
+    let java_path = ensure_java_runtime(app, root, java_major, minecraft_version).await?;
+
+    emit_progress(app, InstallProgress {
+        version_id: minecraft_version.to_string(),
+        stage: "modloader-installer".to_string(),
+        message: format!("{loader}-Client-Installer wird vorbereitet …"),
+        current_file: String::new(),
+        completed_files: 0,
+        total_files: 1,
+        bytes_downloaded: 0,
+        total_bytes: 0,
+        percent: 5,
+    });
+
+    let (installer_version, installer_url, hash_url) =
+        resolve_official_installer(&client, loader, minecraft_version).await?;
+    let installer_bytes = get_bytes(&client, &installer_url).await
+        .map_err(|error| format!("{loader}-Installer konnte nicht geladen werden: {error}"))?;
+    let hash_bytes = get_bytes(&client, &hash_url).await
+        .map_err(|error| format!("{loader}-Installer-Prüfsumme konnte nicht geladen werden: {error}"))?;
+    let expected_hash = std::str::from_utf8(&hash_bytes).ok()
+        .and_then(|value| value.split_whitespace().next())
+        .filter(|value| value.len() == 40 && value.chars().all(|character| character.is_ascii_hexdigit()))
+        .ok_or_else(|| format!("{loader}-Installer hat keine gültige SHA-1-Prüfsumme geliefert."))?;
+    verify_sha1(&installer_bytes, Some(expected_hash), &format!("{loader}-Installer {installer_version}"))?;
+
+    let installers_dir = root.join("installers");
+    fs::create_dir_all(&installers_dir)
+        .map_err(|error| format!("Installer-Ordner konnte nicht erstellt werden: {error}"))?;
+    let installer_path = installers_dir.join(format!("{safe_loader}-{installer_version}-installer.jar"));
+    fs::write(&installer_path, &installer_bytes)
+        .map_err(|error| format!("{loader}-Installer konnte nicht gespeichert werden: {error}"))?;
+
+    let install_target = root.to_path_buf();
+    let installer_path_for_thread = installer_path.clone();
+    let java_path_for_thread = java_path.clone();
+    let loader_arg = if loader == "NeoForge" { "--install-client" } else { "--installClient" };
+    let output = tauri::async_runtime::spawn_blocking(move || {
+        Command::new(java_path_for_thread)
+            .arg("-Djava.awt.headless=true")
+            .arg("-jar")
+            .arg(installer_path_for_thread)
+            .arg(loader_arg)
+            .arg(install_target)
+            .output()
+    }).await.map_err(|error| format!("{loader}-Installer-Thread ist fehlgeschlagen: {error}"))?
+        .map_err(|error| format!("{loader}-Installer konnte nicht gestartet werden: {error}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
+        return Err(format!("{loader}-Client-Installation fehlgeschlagen (Exit {}). {}",
+            output.status.code().map(|code| code.to_string()).unwrap_or_else(|| "unbekannt".to_string()),
+            detail.chars().take(1200).collect::<String>()));
+    }
+
+    emit_progress(app, InstallProgress {
+        version_id: minecraft_version.to_string(),
+        stage: "modloader-installer".to_string(),
+        message: format!("{loader}-Dateien werden geprüft …"),
+        current_file: installer_version,
+        completed_files: 1,
+        total_files: 1,
+        bytes_downloaded: installer_bytes.len() as u64,
+        total_bytes: installer_bytes.len() as u64,
+        percent: 90,
+    });
+
+    let loader_profile = find_installed_installer_profile(root, minecraft_version, loader)?;
+    let metadata_bytes = serde_json::to_vec_pretty(&loader_profile).map_err(|error| error.to_string())?;
+    let temporary_path = metadata_path.with_extension("json.tmp");
+    fs::write(&temporary_path, metadata_bytes)
+        .map_err(|error| format!("{loader}-Startprofil konnte nicht gespeichert werden: {error}"))?;
+    if metadata_path.exists() {
+        fs::remove_file(&metadata_path).map_err(|error| error.to_string())?;
+    }
+    fs::rename(&temporary_path, &metadata_path)
+        .map_err(|error| format!("{loader}-Startprofil konnte nicht finalisiert werden: {error}"))?;
+
+    emit_progress(app, InstallProgress {
+        version_id: minecraft_version.to_string(),
+        stage: "modloader-complete".to_string(),
+        message: format!("{loader} ist für Minecraft {minecraft_version} bereit."),
+        current_file: String::new(),
+        completed_files: 1,
+        total_files: 1,
+        bytes_downloaded: installer_bytes.len() as u64,
+        total_bytes: installer_bytes.len() as u64,
+        percent: 100,
+    });
+    Ok(loader_profile)
+}
+
 async fn fetch_modloader_profile(
     client: &Client,
     loader: &str,
@@ -1512,8 +1763,7 @@ async fn fetch_modloader_profile(
         "Fabric" => ("https://meta.fabricmc.net", "v2"),
         "Quilt" => ("https://meta.quiltmc.org", "v3"),
         "Vanilla" => return Err("Vanilla benötigt kein Modloader-Profil.".to_string()),
-        "Forge" => return Err("Forge-Startprofile benötigen noch die Forge-Installer-Processor-Integration. Fabric und Quilt werden bereits direkt unterstützt.".to_string()),
-        "NeoForge" => return Err("NeoForge-Startprofile benötigen noch die NeoForge-Installer-Processor-Integration. Fabric und Quilt werden bereits direkt unterstützt.".to_string()),
+        "Forge" | "NeoForge" => return Err(format!("{loader} wird über den offiziellen Client-Installer eingerichtet.")),
         _ => return Err(format!("Unbekannter Modloader: {loader}")),
     };
 
@@ -1560,6 +1810,10 @@ async fn prepare_modloader_profile(
     loader: &str,
     minecraft_version: &str,
 ) -> Result<serde_json::Value, String> {
+    if loader == "Forge" || loader == "NeoForge" {
+        return prepare_installer_modloader_profile(app, root, profile_id, loader, minecraft_version).await;
+    }
+
     let client = http_client()?;
     let loader_profile = fetch_modloader_profile(&client, loader, minecraft_version).await?;
     let loader_id = loader_profile.get("id").and_then(serde_json::Value::as_str)
