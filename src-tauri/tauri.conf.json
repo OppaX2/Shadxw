@@ -25,7 +25,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: data: https://cdn.modrinth.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src ipc: http://ipc.localhost https://piston-meta.mojang.com https://piston-data.mojang.com https://launcher.mojang.com https://libraries.minecraft.net https://resources.download.minecraft.net https://api.modrinth.com;"
+      "csp": "default-src 'self'; img-src 'self' asset: data: https://cdn.modrinth.com https://media.forgecdn.net; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src ipc: http://ipc.localhost https://piston-meta.mojang.com https://piston-data.mojang.com https://launcher.mojang.com https://libraries.minecraft.net https://resources.download.minecraft.net https://api.modrinth.com;"
     }
   },
   "bundle": {
