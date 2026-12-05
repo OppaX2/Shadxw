@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     io::{self, Cursor, Read},
     path::{Component, Path, PathBuf},
@@ -919,7 +919,9 @@ fn modrinth_loader_name(loader: &str) -> Result<&'static str, String> {
     match loader {
         "Fabric" => Ok("fabric"),
         "Quilt" => Ok("quilt"),
-        _ => Err("Modrinth-Mods benötigen ein Fabric- oder Quilt-Profil. Wähle zuerst den Modloader im Profil-Editor.".to_string()),
+        "Forge" => Ok("forge"),
+        "NeoForge" => Ok("neoforge"),
+        _ => Err("Modrinth-Mods benötigen ein Fabric-, Quilt-, Forge- oder NeoForge-Profil.".to_string()),
     }
 }
 
@@ -1020,6 +1022,59 @@ fn remove_profile_mod(app: AppHandle, profile_id: String, file_name: String) -> 
     fs::remove_file(&target).map_err(|error| format!("Mod konnte nicht entfernt werden: {error}"))
 }
 
+async fn fetch_modrinth_compatible_version(
+    client: &Client,
+    project_id: &str,
+    version_id: Option<&str>,
+    game_version: &str,
+    loader: &str,
+) -> Result<serde_json::Value, String> {
+    validate_modrinth_project_id(project_id)?;
+    if let Some(version_id) = version_id {
+        if version_id.is_empty() || version_id.len() > 64
+            || !version_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err("Ungültige Modrinth-Versions-ID in einer Abhängigkeit.".to_string());
+        }
+        let response = client.get(format!("https://api.modrinth.com/v2/version/{version_id}"))
+            .send().await
+            .map_err(|error| format!("Modrinth-Version {version_id} konnte nicht geladen werden: {error}"))?;
+        let status = response.status();
+        let body = response.bytes().await.map_err(|error| error.to_string())?;
+        if !status.is_success() {
+            return Err(format!("Modrinth-Version {version_id}: HTTP {status}."));
+        }
+        let version: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|error| format!("Modrinth-Version {version_id} ist ungültig: {error}"))?;
+        let matches_game = version.get("game_versions").and_then(serde_json::Value::as_array)
+            .map(|values| values.iter().any(|value| value.as_str() == Some(game_version)))
+            .unwrap_or(false);
+        let matches_loader = version.get("loaders").and_then(serde_json::Value::as_array)
+            .map(|values| values.iter().any(|value| value.as_str() == Some(loader)))
+            .unwrap_or(false);
+        if !matches_game || !matches_loader {
+            return Err(format!("Die festgelegte Modrinth-Abhängigkeit passt nicht zu Minecraft {game_version} und {loader}."));
+        }
+        return Ok(version);
+    }
+
+    let game_versions = serde_json::json!([game_version]).to_string();
+    let loaders = serde_json::json!([loader]).to_string();
+    let response = client.get(format!("https://api.modrinth.com/v2/project/{project_id}/version"))
+        .query(&[("game_versions", game_versions.as_str()), ("loaders", loaders.as_str())])
+        .send().await
+        .map_err(|error| format!("Modrinth-Abhängigkeit {project_id} konnte nicht geladen werden: {error}"))?;
+    let status = response.status();
+    let body = response.bytes().await.map_err(|error| error.to_string())?;
+    if !status.is_success() {
+        return Err(format!("Modrinth-Abhängigkeit {project_id}: HTTP {status}."));
+    }
+    let versions: Vec<serde_json::Value> = serde_json::from_slice(&body)
+        .map_err(|error| format!("Modrinth-Abhängigkeit {project_id} lieferte ungültige Versionsdaten: {error}"))?;
+    versions.into_iter().next()
+        .ok_or_else(|| format!("Für erforderliche Modrinth-Abhängigkeit {project_id} gibt es keine passende Version."))
+}
+
 #[tauri::command]
 async fn install_modrinth_project(app: AppHandle, profile_id: String, project_id: String) -> Result<ModInstallResult, String> {
     validate_modrinth_project_id(&project_id)?;
@@ -1042,78 +1097,149 @@ async fn install_modrinth_project(app: AppHandle, profile_id: String, project_id
     } else {
         profile.version.clone()
     };
-    let game_versions = serde_json::json!([game_version]).to_string();
-    let loaders = serde_json::json!([loader]).to_string();
-    let client = http_client()?;
-    let versions_response = client.get(format!("https://api.modrinth.com/v2/project/{project_id}/version"))
-        .query(&[("game_versions", game_versions.as_str()), ("loaders", loaders.as_str())])
-        .send().await
-        .map_err(|error| format!("Modrinth-Versionen konnten nicht geladen werden: {error}"))?;
-    let status = versions_response.status();
-    let version_bytes = versions_response.bytes().await.map_err(|error| error.to_string())?;
-    if !status.is_success() {
-        let detail = String::from_utf8_lossy(&version_bytes);
-        return Err(format!("Modrinth-Versionen: HTTP {status}: {}", detail.chars().take(200).collect::<String>()));
-    }
-    let version_list: Vec<serde_json::Value> = serde_json::from_slice(&version_bytes)
-        .map_err(|error| format!("Modrinth-Versionen sind ungültig: {error}"))?;
-    let version = version_list.first().ok_or_else(|| "Für diese Minecraft-Version und diesen Modloader wurde keine passende Mod-Version gefunden.".to_string())?;
-    let files = version.get("files").and_then(|value| value.as_array())
-        .ok_or_else(|| "Modrinth-Version enthält keine Dateien.".to_string())?;
-    let selected_file = files.iter()
-        .find(|file| file.get("primary").and_then(|value| value.as_bool()) == Some(true)
-            && file.get("filename").and_then(|value| value.as_str()).map(|name| name.to_ascii_lowercase().ends_with(".jar")) == Some(true))
-        .or_else(|| files.iter().find(|file|
-            file.get("filename").and_then(|value| value.as_str()).map(|name| name.to_ascii_lowercase().ends_with(".jar")) == Some(true)))
-        .ok_or_else(|| "Diese Mod-Version stellt keine installierbare JAR-Datei bereit.".to_string())?;
-
-    let file_name = selected_file.get("filename").and_then(|value| value.as_str())
-        .ok_or_else(|| "Modrinth-Dateiname fehlt.".to_string())?;
-    if file_name.len() > 180 || file_name.contains('/') || file_name.contains('\\')
-        || Path::new(file_name).file_name().and_then(|value| value.to_str()) != Some(file_name)
-    {
-        return Err("Modrinth lieferte einen ungültigen Dateinamen.".to_string());
-    }
-    let download_url = selected_file.get("url").and_then(|value| value.as_str())
-        .ok_or_else(|| "Modrinth-Downloadadresse fehlt.".to_string())?;
-    let parsed_url = reqwest::Url::parse(download_url)
-        .map_err(|_| "Modrinth-Downloadadresse ist ungültig.".to_string())?;
-    if parsed_url.scheme() != "https" || parsed_url.host_str() != Some("cdn.modrinth.com") || parsed_url.port().is_some() {
-        return Err("Modrinth-Download wurde wegen einer nicht erlaubten Download-Domain blockiert.".to_string());
-    }
-    let sha1 = selected_file.pointer("/hashes/sha1").and_then(|value| value.as_str())
-        .ok_or_else(|| "Modrinth-Datei enthält keinen SHA-1-Prüfwert.".to_string())?;
-    let size = selected_file.get("size").and_then(|value| value.as_u64())
-        .ok_or_else(|| "Modrinth-Dateigröße fehlt.".to_string())?;
-    if size == 0 || size > 200 * 1024 * 1024 {
-        return Err("Die Mod-Datei ist leer oder überschreitet das 200-MB-Limit.".to_string());
-    }
     let mods_dir = root.join("instances").join(&profile.id).join("mods");
-    fs::create_dir_all(&mods_dir).map_err(|error| format!("Mod-Ordner konnte nicht erstellt werden: {error}"))?;
-    let target = mods_dir.join(file_name);
-    if target.exists() {
-        return Err("Diese Mod-Datei ist bereits installiert.".to_string());
+    fs::create_dir_all(&mods_dir)
+        .map_err(|error| format!("Mod-Ordner konnte nicht erstellt werden: {error}"))?;
+    let staging_dir = mods_dir.join(format!(".shadxw-modrinth-{}", Uuid::new_v4()));
+    fs::create_dir_all(&staging_dir)
+        .map_err(|error| format!("Temporärer Mod-Ordner konnte nicht erstellt werden: {error}"))?;
+
+    let client = http_client()?;
+    let mut queue = VecDeque::<(String, Option<String>)>::new();
+    queue.push_back((project_id.clone(), None));
+    let mut seen = HashSet::<String>::new();
+    let mut staged = Vec::<(String, PathBuf, u64)>::new();
+    let mut required_dependencies = Vec::<String>::new();
+    let mut root_file: Option<(String, u64)> = None;
+
+    let install_result = async {
+        while let Some((current_project_id, fixed_version_id)) = queue.pop_front() {
+            let visit_key = fixed_version_id.as_ref()
+                .map(|id| format!("version:{id}"))
+                .unwrap_or_else(|| format!("project:{current_project_id}"));
+            if !seen.insert(visit_key) {
+                continue;
+            }
+            if seen.len() > 32 {
+                return Err("Der Mod-Abhängigkeitsbaum überschreitet das Limit von 32 Projekten.".to_string());
+            }
+
+            let version = fetch_modrinth_compatible_version(
+                &client,
+                &current_project_id,
+                fixed_version_id.as_deref(),
+                &game_version,
+                loader,
+            ).await?;
+
+            let dependencies = version.get("dependencies").and_then(|value| value.as_array())
+                .cloned().unwrap_or_default();
+            for dependency in dependencies {
+                if dependency.get("dependency_type").and_then(|value| value.as_str()) != Some("required") {
+                    continue;
+                }
+                let dependency_project = dependency.get("project_id").and_then(|value| value.as_str()).map(str::to_string);
+                let dependency_version = dependency.get("version_id").and_then(|value| value.as_str()).map(str::to_string);
+                if let Some(project_id) = dependency_project {
+                    validate_modrinth_project_id(&project_id)?;
+                    required_dependencies.push(project_id.clone());
+                    queue.push_back((project_id, dependency_version));
+                } else if let Some(version_id) = dependency_version {
+                    queue.push_back((format!("version-{version_id}"), Some(version_id)));
+                }
+            }
+
+            let files = version.get("files").and_then(|value| value.as_array())
+                .ok_or_else(|| format!("Modrinth-Version für {current_project_id} enthält keine Dateien."))?;
+            let selected_file = files.iter()
+                .find(|file| file.get("primary").and_then(|value| value.as_bool()) == Some(true)
+                    && file.get("filename").and_then(|value| value.as_str()).map(|name| name.to_ascii_lowercase().ends_with(".jar")) == Some(true))
+                .or_else(|| files.iter().find(|file|
+                    file.get("filename").and_then(|value| value.as_str()).map(|name| name.to_ascii_lowercase().ends_with(".jar")) == Some(true)))
+                .ok_or_else(|| format!("Modrinth-Version für {current_project_id} stellt keine installierbare JAR-Datei bereit."))?;
+
+            let file_name = selected_file.get("filename").and_then(|value| value.as_str())
+                .ok_or_else(|| "Modrinth-Dateiname fehlt.".to_string())?.to_string();
+            if file_name.len() > 180 || file_name.contains('/') || file_name.contains('\\')
+                || Path::new(&file_name).file_name().and_then(|value| value.to_str()) != Some(file_name.as_str())
+            {
+                return Err("Modrinth lieferte einen ungültigen Dateinamen.".to_string());
+            }
+            let download_url = selected_file.get("url").and_then(|value| value.as_str())
+                .ok_or_else(|| "Modrinth-Downloadadresse fehlt.".to_string())?;
+            let parsed_url = reqwest::Url::parse(download_url)
+                .map_err(|_| "Modrinth-Downloadadresse ist ungültig.".to_string())?;
+            if parsed_url.scheme() != "https" || parsed_url.host_str() != Some("cdn.modrinth.com") || parsed_url.port().is_some() {
+                return Err("Modrinth-Download wurde wegen einer nicht erlaubten Download-Domain blockiert.".to_string());
+            }
+            let sha1 = selected_file.pointer("/hashes/sha1").and_then(|value| value.as_str())
+                .ok_or_else(|| "Modrinth-Datei enthält keinen SHA-1-Prüfwert.".to_string())?.to_string();
+            let size = selected_file.get("size").and_then(|value| value.as_u64())
+                .ok_or_else(|| "Modrinth-Dateigröße fehlt.".to_string())?;
+            if size == 0 || size > 200 * 1024 * 1024 {
+                return Err("Eine Mod-Datei ist leer oder überschreitet das 200-MB-Limit.".to_string());
+            }
+
+            let target = mods_dir.join(&file_name);
+            let staged_path = staging_dir.join(&file_name);
+            let job = DownloadJob {
+                url: download_url.to_string(),
+                target: staged_path.clone(),
+                sha1: Some(sha1.clone()),
+                size: Some(size),
+            };
+            if target.exists() {
+                let existing_job = DownloadJob {
+                    url: download_url.to_string(),
+                    target: target.clone(),
+                    sha1: Some(sha1),
+                    size: Some(size),
+                };
+                if !path_is_cached(&existing_job) {
+                    return Err(format!("Eine andere Datei namens {file_name} ist bereits installiert. Sie wurde nicht überschrieben."));
+                }
+            } else if !staged.iter().any(|(name, _, _)| name == &file_name) {
+                download_job(&client, &job).await?;
+                staged.push((file_name.clone(), staged_path, size));
+            }
+
+            if current_project_id == project_id {
+                root_file = Some((file_name, size));
+            }
+        }
+
+        let mut committed = Vec::<PathBuf>::new();
+        for (file_name, staged_path, _) in &staged {
+            let target = mods_dir.join(file_name);
+            if target.exists() {
+                continue;
+            }
+            if let Err(error) = fs::rename(staged_path, &target) {
+                for committed_path in &committed {
+                    let _ = fs::remove_file(committed_path);
+                }
+                return Err(format!("Mod-Datei {file_name} konnte nicht übernommen werden: {error}"));
+            }
+            committed.push(target);
+        }
+        Ok(())
+    }.await;
+
+    let _ = fs::remove_dir_all(&staging_dir);
+    if let Err(error) = install_result {
+        return Err(error);
     }
-    let job = DownloadJob {
-        url: download_url.to_string(),
-        target,
-        sha1: Some(sha1.to_string()),
-        size: Some(size),
-    };
-    let bytes_downloaded = download_job(&client, &job).await?;
-    let required_dependencies = version.get("dependencies").and_then(|value| value.as_array())
-        .map(|dependencies| dependencies.iter()
-            .filter(|dependency| dependency.get("dependency_type").and_then(|value| value.as_str()) == Some("required"))
-            .filter_map(|dependency| dependency.get("project_id").and_then(|value| value.as_str()).map(str::to_string))
-            .collect::<Vec<_>>())
-        .unwrap_or_default();
+
+    let (file_name, size_bytes) = root_file
+        .ok_or_else(|| "Die ausgewählte Mod wurde nicht in den Abhängigkeiten gefunden.".to_string())?;
+    required_dependencies.sort();
+    required_dependencies.dedup();
     Ok(ModInstallResult {
-        file_name: file_name.to_string(),
-        size_bytes: if bytes_downloaded == 0 { size } else { bytes_downloaded },
+        file_name,
+        size_bytes,
         required_dependencies,
     })
 }
-
 
 fn rotate_minecraft_log_if_needed(path: &Path) -> Result<(), String> {
     let Ok(metadata) = fs::metadata(path) else { return Ok(()); };
