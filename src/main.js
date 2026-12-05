@@ -279,14 +279,26 @@ function modrinthProjectCard(project) {
     '<button class="button outline modrinth-install-button" data-install-mod="' + escapeHtml(project.project_id || '') + '">Installieren</button></article>';
 }
 
+function safeCurseForgeLogo(value) {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    if (url.protocol !== 'https:' || !(host === 'forgecdn.net' || host.endsWith('.forgecdn.net'))) return '';
+    return url.href;
+  } catch {
+    return '';
+  }
+}
+
 function curseforgeModCard(mod) {
   const profile = activeProfile();
   const version = selectedProfileVersion(profile);
   const loaderId = ({ Vanilla: 0, Forge: 1, Fabric: 4, Quilt: 5, NeoForge: 6 })[profile?.loader] ?? 0;
   const file = (mod.latestFilesIndexes || []).find(item =>
     item.gameVersion === version && (loaderId === 0 || item.modLoader === loaderId));
-  const icon = mod.logo?.url
-    ? '<img class="modrinth-project-icon" src="' + escapeHtml(mod.logo.url) + '" alt="" loading="lazy" referrerpolicy="no-referrer"/>'
+  const logoUrl = safeCurseForgeLogo(mod.logo?.url || '');
+  const icon = logoUrl
+    ? '<img class="modrinth-project-icon" src="' + escapeHtml(logoUrl) + '" alt="" loading="lazy" referrerpolicy="no-referrer"/>'
     : '<div class="modrinth-project-icon fallback-icon">C</div>';
   return '<article class="modrinth-project-card"><div class="modrinth-card-top">' + icon +
     '<div class="modrinth-project-heading"><strong>' + escapeHtml(mod.name || 'Unbenanntes Projekt') + '</strong><small>CurseForge · ' + Number(mod.downloadCount || 0).toLocaleString('de-DE') + ' Downloads</small></div></div>' +
