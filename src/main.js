@@ -83,7 +83,7 @@ function updateBrandBadge() {
 
 function navigate(page) {
   activePage = page;
-  $('.nav-item[data-page]').forEach(button => button.classList.toggle('active', button.dataset.page === page));
+$  $('.nav-item[data-page]').forEach(button => button.classList.toggle('active', button.dataset.page === page));
   $('#page-title').textContent = pageLabels[page] || 'Übersicht';
   renderPage();
   if (page === 'mods') refreshInstalledProfileMods();
@@ -472,15 +472,15 @@ function bindPageEvents() {
     const query = event.target.value.toLowerCase();
     $$('.profile-card').forEach(card => card.hidden = !card.dataset.profileName.includes(query));
   });
-  $('[data-activate-profile]').forEach(button => button.addEventListener('click', () => activateProfile(button.dataset.activateProfile)));
-  $('[data-edit-profile]').forEach(button => button.addEventListener('click', () => showEditProfileModal(button.dataset.editProfile)));
-  $('[data-delete-profile]').forEach(button => button.addEventListener('click', () => deleteProfile(button.dataset.deleteProfile)));
+$  $('[data-activate-profile]').forEach(button => button.addEventListener('click', () => activateProfile(button.dataset.activateProfile)));
+$  $('[data-edit-profile]').forEach(button => button.addEventListener('click', () => showEditProfileModal(button.dataset.editProfile)));
+$  $('[data-delete-profile]').forEach(button => button.addEventListener('click', () => deleteProfile(button.dataset.deleteProfile)));
   $('#mods-edit-profile')?.addEventListener('click', () => showEditProfileModal(activeProfile()?.id));
   $('#modrinth-search')?.addEventListener('click', searchModrinthProjects);
   $('#modrinth-query')?.addEventListener('keydown', event => { if (event.key === 'Enter') searchModrinthProjects(); });
   $('#refresh-profile-mods')?.addEventListener('click', refreshInstalledProfileMods);
-  $('[data-install-mod]').forEach(button => button.addEventListener('click', () => installModrinthProject(button.dataset.installMod)));
-  $('[data-remove-mod]').forEach(button => button.addEventListener('click', () => removeInstalledProfileMod(button.dataset.removeMod)));
+$  $('[data-install-mod]').forEach(button => button.addEventListener('click', () => installModrinthProject(button.dataset.installMod)));
+$  $('[data-remove-mod]').forEach(button => button.addEventListener('click', () => removeInstalledProfileMod(button.dataset.removeMod)));
   $('#refresh-versions')?.addEventListener('click', loadVersions);
   $('#load-versions-empty')?.addEventListener('click', loadVersions);
   $('#version-search')?.addEventListener('input', filterVersions);
