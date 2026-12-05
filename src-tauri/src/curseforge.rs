@@ -185,7 +185,7 @@ pub async fn install_curseforge_mod(
     let parsed = Url::parse(download_url)
         .map_err(|_| "CurseForge-Downloadadresse ist ungültig.".to_string())?;
     let host = parsed.host_str().unwrap_or_default();
-    if parsed.scheme() != "https" || !host.ends_with(".forgecdn.net") || parsed.port().is_some() {
+    if parsed.scheme() != "https" || !(host == "forgecdn.net" || host.ends_with(".forgecdn.net")) || parsed.port().is_some() {
         return Err("CurseForge-Download wurde wegen einer nicht erlaubten CDN-Adresse blockiert.".to_string());
     }
 
