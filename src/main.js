@@ -341,7 +341,7 @@ async function installModrinthProject(projectId) {
     const result = await call('install_modrinth_project', { profileId: profile.id, projectId });
     await refreshInstalledProfileMods();
     const dependencyNote = result.requiredDependencies?.length
-      ? ' · benötigt außerdem ' + result.requiredDependencies.length + ' Abhängigkeit(en)'
+      ? ' · erforderliche Mod-Abhängigkeiten separat installieren: ' + result.requiredDependencies.join(', ')
       : '';
     toast(result.fileName + ' installiert' + dependencyNote + '.');
   } catch (error) {
