@@ -1701,6 +1701,18 @@ async fn prepare_installer_modloader_profile(
     fs::write(&installer_path, &installer_bytes)
         .map_err(|error| format!("{loader}-Installer konnte nicht gespeichert werden: {error}"))?;
 
+    // Forge's official client installer requires a launcher profile file in its target root.
+    // Shadxw owns an isolated game root, so create a minimal temporary one only when needed.
+    let launcher_profiles_path = root.join("launcher_profiles.json");
+    let store_profiles_path = root.join("launcher_profiles_microsoft_store.json");
+    let created_temporary_profiles = if !launcher_profiles_path.exists() && !store_profiles_path.exists() {
+        fs::write(&launcher_profiles_path, br#"{"profiles":{},"settings":{}}"#)
+            .map_err(|error| format!("Temporäres Minecraft-Launcher-Profil konnte nicht angelegt werden: {error}"))?;
+        true
+    } else {
+        false
+    };
+
     let install_target = root.to_path_buf();
     let installer_path_for_thread = installer_path.clone();
     let java_path_for_thread = java_path.parent()
@@ -1708,7 +1720,7 @@ async fn prepare_installer_modloader_profile(
         .filter(|candidate| candidate.is_file())
         .unwrap_or_else(|| java_path.clone());
     let loader_arg = if loader == "NeoForge" { "--install-client".to_string() } else { "--installClient".to_string() };
-    let output = tauri::async_runtime::spawn_blocking(move || {
+    let output_result = tauri::async_runtime::spawn_blocking(move || {
         Command::new(java_path_for_thread)
             .arg("-Djava.awt.headless=true")
             .arg("-jar")
@@ -1716,7 +1728,14 @@ async fn prepare_installer_modloader_profile(
             .arg(loader_arg)
             .arg(install_target)
             .output()
-    }).await.map_err(|error| format!("{loader}-Installer-Thread ist fehlgeschlagen: {error}"))?
+    }).await;
+
+    // Remove only the temporary profile created by Shadxw; never touch a user's existing profile file.
+    if created_temporary_profiles {
+        let _ = fs::remove_file(&launcher_profiles_path);
+    }
+    let output = output_result
+        .map_err(|error| format!("{loader}-Installer-Thread ist fehlgeschlagen: {error}"))?
         .map_err(|error| format!("{loader}-Installer konnte nicht gestartet werden: {error}"))?;
 
     if !output.status.success() {
