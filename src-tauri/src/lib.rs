@@ -5,7 +5,7 @@ use futures_util::{stream, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
-use sha2::{Sha256, Sha512};
+use sha2::Sha256;
 use std::{
     collections::HashMap,
     fs,
