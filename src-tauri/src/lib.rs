@@ -1655,8 +1655,27 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
     if game_arguments.is_empty() {
         return Err("Minecraft-Metadaten enthalten keine Startargumente.".to_string());
     }
+
+    // Ensure profile resolution is applied even when Mojang's version metadata
+    // does not include optional --width/--height placeholders.
+    fn set_game_option(arguments: &mut Vec<String>, option: &str, value: String) {
+        if let Some(index) = arguments.iter().position(|argument| argument == option) {
+            if index + 1 < arguments.len() {
+                arguments[index + 1] = value;
+            } else {
+                arguments.push(value);
+            }
+        } else {
+            arguments.push(option.to_string());
+            arguments.push(value);
+        }
+    }
+    set_game_option(&mut game_arguments, "--width", profile.game_width.to_string());
+    set_game_option(&mut game_arguments, "--height", profile.game_height.to_string());
     if profile.fullscreen && !game_arguments.iter().any(|argument| argument == "--fullscreen") {
         game_arguments.push("--fullscreen".to_string());
+    } else if !profile.fullscreen {
+        game_arguments.retain(|argument| argument != "--fullscreen");
     }
     args.extend(game_arguments.drain(..).map(|arg| substitute_argument(&arg, &replacements)));
 
