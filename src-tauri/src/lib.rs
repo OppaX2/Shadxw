@@ -5,7 +5,7 @@ use futures_util::{stream, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
-use sha2::Sha256;
+use sha2::{Sha256, Sha512};
 use std::{
     collections::HashMap,
     fs,
@@ -20,8 +20,12 @@ use zip::ZipArchive;
 
 const VERSION_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-const USER_AGENT: &str = "ShadxwLauncher/0.5.5 (Minecraft Java launcher)";
+const USER_AGENT: &str = "OppaX2/Shadxw/0.6.0 (https://github.com/OppaX2/Shadxw)";
 const DOWNLOAD_CONCURRENCY: usize = 8;
+
+fn default_profile_memory_mb() -> u32 { 4096 }
+fn default_profile_game_width() -> u32 { 1280 }
+fn default_profile_game_height() -> u32 { 720 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +34,14 @@ struct Profile {
     name: String,
     version: String,
     loader: String,
+    #[serde(default = "default_profile_memory_mb")]
+    memory_mb: u32,
+    #[serde(default = "default_profile_game_width")]
+    game_width: u32,
+    #[serde(default = "default_profile_game_height")]
+    game_height: u32,
+    #[serde(default)]
+    fullscreen: bool,
     created_at: String,
 }
 
@@ -75,6 +87,10 @@ impl Default for AppState {
                 name: "Default".to_string(),
                 version: "latest-release".to_string(),
                 loader: "Vanilla".to_string(),
+                memory_mb: default_profile_memory_mb(),
+                game_width: default_profile_game_width(),
+                game_height: default_profile_game_height(),
+                fullscreen: false,
                 created_at: Utc::now().to_rfc3339(),
             }],
             active_profile_id: id,
@@ -248,10 +264,66 @@ fn create_profile(
             version
         },
         loader,
+        memory_mb: default_profile_memory_mb(),
+        game_width: default_profile_game_width(),
+        game_height: default_profile_game_height(),
+        fullscreen: false,
         created_at: Utc::now().to_rfc3339(),
     };
     state.active_profile_id = profile.id.clone();
     state.profiles.push(profile);
+    write_state(&app, &state)?;
+    Ok(state)
+}
+
+
+#[tauri::command]
+fn update_profile(
+    app: AppHandle,
+    profile_id: String,
+    name: String,
+    version: String,
+    loader: String,
+    memory_mb: u32,
+    game_width: u32,
+    game_height: u32,
+    fullscreen: bool,
+) -> Result<AppState, String> {
+    let clean_name = name.trim();
+    if clean_name.is_empty() || clean_name.chars().count() > 32 {
+        return Err("Der Profilname muss zwischen 1 und 32 Zeichen lang sein.".to_string());
+    }
+    if version.trim().is_empty()
+        || version.len() > 80
+        || (version != "latest-release" && !version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
+    {
+        return Err("Ungültige Minecraft-Version.".to_string());
+    }
+    let allowed_loaders = ["Vanilla", "Fabric", "Forge", "NeoForge", "Quilt"];
+    if !allowed_loaders.contains(&loader.as_str()) {
+        return Err("Unbekannter Modloader.".to_string());
+    }
+    if !(1024..=32768).contains(&memory_mb) {
+        return Err("Der RAM-Wert muss zwischen 1024 und 32768 MB liegen.".to_string());
+    }
+    if !(640..=3840).contains(&game_width) || !(360..=2160).contains(&game_height) {
+        return Err("Die Auflösung muss zwischen 640×360 und 3840×2160 liegen.".to_string());
+    }
+
+    let mut state = read_state(&app)?;
+    if state.profiles.iter().any(|profile| profile.id != profile_id && profile.name.eq_ignore_ascii_case(clean_name)) {
+        return Err("Ein Profil mit diesem Namen existiert bereits.".to_string());
+    }
+    let profile = state.profiles.iter_mut()
+        .find(|profile| profile.id == profile_id)
+        .ok_or_else(|| "Profil wurde nicht gefunden.".to_string())?;
+    profile.name = clean_name.to_string();
+    profile.version = version;
+    profile.loader = loader;
+    profile.memory_mb = memory_mb;
+    profile.game_width = game_width;
+    profile.game_height = game_height;
+    profile.fullscreen = fullscreen;
     write_state(&app, &state)?;
     Ok(state)
 }
@@ -807,6 +879,221 @@ async fn install_minecraft_version(app: AppHandle, version_id: String) -> Result
 }
 
 
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstalledMod {
+    file_name: String,
+    size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModInstallResult {
+    file_name: String,
+    size_bytes: u64,
+    required_dependencies: Vec<String>,
+}
+
+fn modrinth_loader_name(loader: &str) -> Result<&'static str, String> {
+    match loader {
+        "Fabric" => Ok("fabric"),
+        "Quilt" => Ok("quilt"),
+        _ => Err("Modrinth-Mods benötigen ein Fabric- oder Quilt-Profil. Wähle zuerst den Modloader im Profil-Editor.".to_string()),
+    }
+}
+
+fn validate_modrinth_project_id(project_id: &str) -> Result<(), String> {
+    if project_id.is_empty() || project_id.len() > 64
+        || !project_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Ungültige Modrinth-Projekt-ID.".to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn search_modrinth_projects(query: String, game_version: String, loader: String) -> Result<serde_json::Value, String> {
+    let query = query.trim();
+    if query.chars().count() < 2 || query.chars().count() > 80 {
+        return Err("Die Mod-Suche benötigt 2 bis 80 Zeichen.".to_string());
+    }
+    if game_version.is_empty() || game_version.len() > 32
+        || !game_version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err("Ungültige Minecraft-Version für die Mod-Suche.".to_string());
+    }
+    let loader_name = modrinth_loader_name(&loader)?;
+    let facets = serde_json::json!([
+        ["project_type:mod"],
+        [format!("versions:{game_version}")],
+        [format!("categories:{loader_name}")]
+    ]).to_string();
+    let client = http_client()?;
+    let response = client.get("https://api.modrinth.com/v2/search")
+        .query(&[
+            ("query", query),
+            ("facets", facets.as_str()),
+            ("limit", "20"),
+            ("index", "relevance"),
+        ])
+        .send().await
+        .map_err(|error| format!("Modrinth konnte nicht erreicht werden: {error}"))?;
+    let status = response.status();
+    let body = response.bytes().await.map_err(|error| format!("Modrinth-Antwort konnte nicht gelesen werden: {error}"))?;
+    if !status.is_success() {
+        let detail = String::from_utf8_lossy(&body);
+        return Err(format!("Modrinth antwortete mit HTTP {status}: {}", detail.chars().take(240).collect::<String>()));
+    }
+    serde_json::from_slice(&body).map_err(|error| format!("Modrinth-Suchergebnis ist ungültig: {error}"))
+}
+
+#[tauri::command]
+fn list_profile_mods(app: AppHandle, profile_id: String) -> Result<Vec<InstalledMod>, String> {
+    let state = read_state(&app)?;
+    if !state.profiles.iter().any(|profile| profile.id == profile_id) {
+        return Err("Profil wurde nicht gefunden.".to_string());
+    }
+    let mods_dir = game_root(&app)?.join("instances").join(profile_id).join("mods");
+    if !mods_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut mods = Vec::new();
+    for entry in fs::read_dir(&mods_dir).map_err(|error| format!("Mod-Ordner konnte nicht gelesen werden: {error}"))? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let file_type = entry.file_type().map_err(|error| error.to_string())?;
+        if !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()).map(|value| value.eq_ignore_ascii_case("jar")) != Some(true) {
+            continue;
+        }
+        let metadata = entry.metadata().map_err(|error| error.to_string())?;
+        mods.push(InstalledMod {
+            file_name: entry.file_name().to_string_lossy().to_string(),
+            size_bytes: metadata.len(),
+        });
+    }
+    mods.sort_by(|a, b| a.file_name.to_lowercase().cmp(&b.file_name.to_lowercase()));
+    Ok(mods)
+}
+
+#[tauri::command]
+fn remove_profile_mod(app: AppHandle, profile_id: String, file_name: String) -> Result<(), String> {
+    let state = read_state(&app)?;
+    if !state.profiles.iter().any(|profile| profile.id == profile_id) {
+        return Err("Profil wurde nicht gefunden.".to_string());
+    }
+    if file_name.is_empty() || file_name.len() > 180 || file_name.contains('/') || file_name.contains('\\')
+        || Path::new(&file_name).file_name().and_then(|value| value.to_str()) != Some(file_name.as_str())
+        || Path::new(&file_name).extension().and_then(|value| value.to_str()).map(|value| value.eq_ignore_ascii_case("jar")) != Some(true)
+    {
+        return Err("Ungültiger Mod-Dateiname.".to_string());
+    }
+    let mods_dir = game_root(&app)?.join("instances").join(profile_id).join("mods");
+    let target = mods_dir.join(&file_name);
+    let metadata = fs::symlink_metadata(&target).map_err(|error| format!("Mod-Datei wurde nicht gefunden: {error}"))?;
+    if !metadata.file_type().is_file() {
+        return Err("Es können nur reguläre JAR-Dateien entfernt werden.".to_string());
+    }
+    fs::remove_file(&target).map_err(|error| format!("Mod konnte nicht entfernt werden: {error}"))
+}
+
+#[tauri::command]
+async fn install_modrinth_project(app: AppHandle, profile_id: String, project_id: String) -> Result<ModInstallResult, String> {
+    validate_modrinth_project_id(&project_id)?;
+    let state = read_state(&app)?;
+    let profile = state.profiles.iter()
+        .find(|profile| profile.id == profile_id)
+        .ok_or_else(|| "Profil wurde nicht gefunden.".to_string())?
+        .clone();
+    let loader = modrinth_loader_name(&profile.loader)?;
+    let root = game_root(&app)?;
+
+    let game_version = if profile.version == "latest-release" {
+        let client = http_client()?;
+        let manifest_bytes = get_bytes(&client, VERSION_MANIFEST_URL).await?;
+        let manifest: VersionManifest = serde_json::from_slice(&manifest_bytes)
+            .map_err(|error| format!("Mojang-Versionsmanifest ist ungültig: {error}"))?;
+        manifest.versions.iter().find(|version| version.version_type == "release")
+            .map(|version| version.id.clone())
+            .ok_or_else(|| "Aktuelle Minecraft-Version konnte nicht gefunden werden.".to_string())?
+    } else {
+        profile.version.clone()
+    };
+    let game_versions = serde_json::json!([game_version]).to_string();
+    let loaders = serde_json::json!([loader]).to_string();
+    let client = http_client()?;
+    let versions_response = client.get(format!("https://api.modrinth.com/v2/project/{project_id}/version"))
+        .query(&[("game_versions", game_versions.as_str()), ("loaders", loaders.as_str())])
+        .send().await
+        .map_err(|error| format!("Modrinth-Versionen konnten nicht geladen werden: {error}"))?;
+    let status = versions_response.status();
+    let version_bytes = versions_response.bytes().await.map_err(|error| error.to_string())?;
+    if !status.is_success() {
+        let detail = String::from_utf8_lossy(&version_bytes);
+        return Err(format!("Modrinth-Versionen: HTTP {status}: {}", detail.chars().take(200).collect::<String>()));
+    }
+    let version_list: Vec<serde_json::Value> = serde_json::from_slice(&version_bytes)
+        .map_err(|error| format!("Modrinth-Versionen sind ungültig: {error}"))?;
+    let version = version_list.first().ok_or_else(|| "Für diese Minecraft-Version und diesen Modloader wurde keine passende Mod-Version gefunden.".to_string())?;
+    let files = version.get("files").and_then(|value| value.as_array())
+        .ok_or_else(|| "Modrinth-Version enthält keine Dateien.".to_string())?;
+    let selected_file = files.iter()
+        .find(|file| file.get("primary").and_then(|value| value.as_bool()) == Some(true)
+            && file.get("filename").and_then(|value| value.as_str()).map(|name| name.to_ascii_lowercase().ends_with(".jar")) == Some(true))
+        .or_else(|| files.iter().find(|file|
+            file.get("filename").and_then(|value| value.as_str()).map(|name| name.to_ascii_lowercase().ends_with(".jar")) == Some(true)))
+        .ok_or_else(|| "Diese Mod-Version stellt keine installierbare JAR-Datei bereit.".to_string())?;
+
+    let file_name = selected_file.get("filename").and_then(|value| value.as_str())
+        .ok_or_else(|| "Modrinth-Dateiname fehlt.".to_string())?;
+    if file_name.len() > 180 || file_name.contains('/') || file_name.contains('\\')
+        || Path::new(file_name).file_name().and_then(|value| value.to_str()) != Some(file_name)
+    {
+        return Err("Modrinth lieferte einen ungültigen Dateinamen.".to_string());
+    }
+    let download_url = selected_file.get("url").and_then(|value| value.as_str())
+        .ok_or_else(|| "Modrinth-Downloadadresse fehlt.".to_string())?;
+    let parsed_url = reqwest::Url::parse(download_url)
+        .map_err(|_| "Modrinth-Downloadadresse ist ungültig.".to_string())?;
+    if parsed_url.scheme() != "https" || parsed_url.host_str() != Some("cdn.modrinth.com") || parsed_url.port().is_some() {
+        return Err("Modrinth-Download wurde wegen einer nicht erlaubten Download-Domain blockiert.".to_string());
+    }
+    let sha1 = selected_file.pointer("/hashes/sha1").and_then(|value| value.as_str())
+        .ok_or_else(|| "Modrinth-Datei enthält keinen SHA-1-Prüfwert.".to_string())?;
+    let size = selected_file.get("size").and_then(|value| value.as_u64())
+        .ok_or_else(|| "Modrinth-Dateigröße fehlt.".to_string())?;
+    if size == 0 || size > 200 * 1024 * 1024 {
+        return Err("Die Mod-Datei ist leer oder überschreitet das 200-MB-Limit.".to_string());
+    }
+    let mods_dir = root.join("instances").join(&profile.id).join("mods");
+    fs::create_dir_all(&mods_dir).map_err(|error| format!("Mod-Ordner konnte nicht erstellt werden: {error}"))?;
+    let target = mods_dir.join(file_name);
+    if target.exists() {
+        return Err("Diese Mod-Datei ist bereits installiert.".to_string());
+    }
+    let job = DownloadJob {
+        url: download_url.to_string(),
+        target,
+        sha1: Some(sha1.to_string()),
+        size: Some(size),
+    };
+    let bytes_downloaded = download_job(&client, &job).await?;
+    let required_dependencies = version.get("dependencies").and_then(|value| value.as_array())
+        .map(|dependencies| dependencies.iter()
+            .filter(|dependency| dependency.get("dependency_type").and_then(|value| value.as_str()) == Some("required"))
+            .filter_map(|dependency| dependency.get("project_id").and_then(|value| value.as_str()).map(str::to_string))
+            .collect::<Vec<_>>())
+        .unwrap_or_default();
+    Ok(ModInstallResult {
+        file_name: file_name.to_string(),
+        size_bytes: if bytes_downloaded == 0 { size } else { bytes_downloaded },
+        required_dependencies,
+    })
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LaunchResult {
@@ -1286,15 +1573,15 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
     replacements.insert("version_type".into(), version_type);
     replacements.insert("natives_directory".into(), natives_dir.to_string_lossy().to_string());
     replacements.insert("launcher_name".into(), "Shadxw".into());
-    replacements.insert("launcher_version".into(), "0.5.5".into());
+    replacements.insert("launcher_version".into(), "0.6.0".into());
     replacements.insert("classpath".into(), classpath.clone());
     replacements.insert("classpath_separator".into(), ";".into());
     replacements.insert("library_directory".into(), root.join("libraries").to_string_lossy().to_string());
     replacements.insert("clientid".into(), session.client_id.clone());
     replacements.insert("auth_xuid".into(), session.account.xuid.clone().unwrap_or_default());
     replacements.insert("user_properties".into(), "{}".into());
-    replacements.insert("resolution_width".into(), "854".into());
-    replacements.insert("resolution_height".into(), "480".into());
+    replacements.insert("resolution_width".into(), profile.game_width.to_string());
+    replacements.insert("resolution_height".into(), profile.game_height.to_string());
     if let Some(path) = logging_path {
         replacements.insert("path".into(), path.to_string_lossy().to_string());
     }
@@ -1311,9 +1598,8 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
         jvm_arguments.push("-cp".into());
         jvm_arguments.push("${classpath}".into());
     }
-    if !jvm_arguments.iter().any(|argument| argument.starts_with("-Xmx")) {
-        jvm_arguments.push("-Xmx2G".into());
-    }
+    jvm_arguments.retain(|argument| !argument.starts_with("-Xmx"));
+    jvm_arguments.push(format!("-Xmx{}M", profile.memory_mb.clamp(1024, 32768)));
     let mut args: Vec<String> = jvm_arguments.iter().map(|arg| substitute_argument(arg, &replacements)).collect();
 
     let main_class = metadata.get("mainClass").and_then(|value| value.as_str())
@@ -1328,6 +1614,9 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
     };
     if game_arguments.is_empty() {
         return Err("Minecraft-Metadaten enthalten keine Startargumente.".to_string());
+    }
+    if profile.fullscreen && !game_arguments.iter().any(|argument| argument == "--fullscreen") {
+        game_arguments.push("--fullscreen".to_string());
     }
     args.extend(game_arguments.drain(..).map(|arg| substitute_argument(&arg, &replacements)));
 
@@ -1358,6 +1647,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_app_state,
             create_profile,
+            update_profile,
             delete_profile,
             set_active_profile,
             set_profile_version,
@@ -1365,6 +1655,10 @@ pub fn run() {
             get_minecraft_versions,
             get_installed_minecraft_versions,
             install_minecraft_version,
+            search_modrinth_projects,
+            list_profile_mods,
+            remove_profile_mod,
+            install_modrinth_project,
             auth::begin_login,
             auth::poll_login,
             auth::cancel_login,
