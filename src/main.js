@@ -16,7 +16,9 @@ const defaultState = {
     motionBlurEnabled: false,
     motionBlurQuality: 'performance',
     motionBlurIntensity: 22,
-    microsoftClientId: ''
+    microsoftClientId: '',
+    spotifyClientId: '',
+    discordApplicationId: ''
   }
 };
 
@@ -34,6 +36,12 @@ let modrinthResults = [];
 let installedProfileMods = [];
 let modrinthSearchMessage = '';
 let modrinthSearchRunning = false;
+let curseforgeResults = [];
+let curseforgeSearchMessage = '';
+let curseforgeSearchRunning = false;
+let curseforgeKeySet = false;
+let spotifyConnected = false;
+let spotifyNowPlaying = null;
 
 const pageLabels = { home: 'Spielen', profiles: 'Profile', versions: 'Versionen', mods: 'Modrinth', settings: 'Einstellungen' };
 
@@ -272,26 +280,177 @@ function modrinthProjectCard(project) {
     '<button class="button outline modrinth-install-button" data-install-mod="' + escapeHtml(project.project_id || '') + '">Installieren</button></article>';
 }
 
+function curseforgeModCard(mod) {
+  const profile = activeProfile();
+  const version = selectedProfileVersion(profile);
+  const loaderId = ({ Vanilla: 0, Forge: 1, Fabric: 4, Quilt: 5, NeoForge: 6 })[profile?.loader] ?? 0;
+  const file = (mod.latestFilesIndexes || []).find(item =>
+    item.gameVersion === version && (loaderId === 0 || item.modLoader === loaderId));
+  const icon = mod.logo?.url
+    ? '<img class="modrinth-project-icon" src="' + escapeHtml(mod.logo.url) + '" alt="" loading="lazy" referrerpolicy="no-referrer"/>'
+    : '<div class="modrinth-project-icon fallback-icon">C</div>';
+  return '<article class="modrinth-project-card"><div class="modrinth-card-top">' + icon +
+    '<div class="modrinth-project-heading"><strong>' + escapeHtml(mod.name || 'Unbenanntes Projekt') + '</strong><small>CurseForge · ' + Number(mod.downloadCount || 0).toLocaleString('de-DE') + ' Downloads</small></div></div>' +
+    '<p>' + escapeHtml(mod.summary || 'Keine Beschreibung verfügbar.') + '</p>' +
+    '<div class="modrinth-project-meta"><span>' + escapeHtml(mod.authors?.[0]?.name || 'Unbekannter Autor') + '</span><span>' + (file ? 'Passende Datei gefunden' : 'Keine passende Datei') + '</span></div>' +
+    (file ? '<button class="button outline modrinth-install-button" data-install-cf-mod="' + Number(mod.id) + ':' + Number(file.fileId) + '">Installieren</button>' :
+      '<button class="button outline modrinth-install-button" disabled>Keine passende Datei</button>') +
+    '</article>';
+}
+
 function modsPage() {
   const profile = activeProfile();
   const version = selectedProfileVersion(profile) || profile?.version || '—';
-  const canInstallMods = ['Fabric', 'Quilt'].includes(profile?.loader);
+  const canInstallMods = ['Fabric', 'Quilt', 'Forge', 'NeoForge'].includes(profile?.loader);
   const installed = installedProfileMods.length
     ? installedProfileMods.map(mod => '<div class="installed-mod-row"><span class="installed-mod-name">' + escapeHtml(mod.fileName) + '</span><small>' + formatBytes(Number(mod.sizeBytes || 0)) + '</small><button class="icon-button danger-quiet" data-remove-mod="' + escapeHtml(mod.fileName) + '" title="Mod entfernen">⌫</button></div>').join('')
     : '<div class="installed-mod-empty">In diesem Profil sind noch keine JAR-Mods installiert.</div>';
   const results = modrinthResults.length
     ? modrinthResults.map(modrinthProjectCard).join('')
     : '<div class="modrinth-empty">' + escapeHtml(modrinthSearchMessage || 'Suche nach Mods, die zu deinem Profil passen.') + '</div>';
+  const cfResults = curseforgeResults.length
+    ? curseforgeResults.map(curseforgeModCard).join('')
+    : '<div class="modrinth-empty">' + escapeHtml(curseforgeSearchMessage || 'Suche nach Minecraft-Mods auf CurseForge.') + '</div>';
 
-  return '<section class="page-intro page-enter"><div class="eyebrow muted">SHADXW / MODRINTH</div><h1>Mods</h1><p>Modrinth-Projekte passend zur Minecraft-Version und zum Modloader deines aktiven Profils.</p></section>' +
+  return '<section class="page-intro page-enter"><div class="eyebrow muted">SHADXW / MODS</div><h1>Mods</h1><p>Modrinth und CurseForge – gefiltert nach Minecraft-Version und Modloader deines aktiven Profils.</p></section>' +
     '<section class="modrinth-profile-strip"><div><small>AKTIVES PROFIL</small><strong>' + escapeHtml(profile?.name || 'Kein Profil') + '</strong></div>' +
     '<div><small>MINECRAFT</small><strong>' + escapeHtml(version) + '</strong></div><div><small>MODLOADER</small><strong>' + escapeHtml(profile?.loader || '—') + '</strong></div>' +
     '<button class="button outline" id="mods-edit-profile">Profil bearbeiten</button></section>' +
-    '<section class="modrinth-shell"><div class="modrinth-main"><div class="modrinth-search-row"><div class="search-wrap"><span>⌕</span><input id="modrinth-query" placeholder="Mod suchen – z. B. Sodium, Xaero\'s Minimap…" maxlength="80"/></div>' +
+    '<section class="modrinth-shell"><div class="modrinth-main"><div class="eyebrow muted">MODRINTH</div><div class="modrinth-search-row"><div class="search-wrap"><span>⌕</span><input id="modrinth-query" placeholder="Mod suchen – z. B. Sodium, Xaero\'s Minimap…" maxlength="80"/></div>' +
     '<button class="button primary" id="modrinth-search" ' + (modrinthSearchRunning ? 'disabled' : '') + '>' + (modrinthSearchRunning ? 'Suche …' : 'Suchen') + '</button></div>' +
-    (!canInstallMods ? '<div class="modrinth-notice">Mod-Installation benötigt aktuell Fabric oder Quilt. Ändere den Modloader im Profil-Editor.</div>' : '') +
-    '<div class="modrinth-results-heading"><strong>Suchergebnisse</strong><span>Offizielle Modrinth-API · maximal 20 Treffer</span></div><div class="modrinth-project-grid">' + results + '</div></div>' +
-    '<aside class="modrinth-installed"><div class="modrinth-results-heading"><strong>Installierte Mods</strong><button class="text-button" id="refresh-profile-mods">↻ Aktualisieren</button></div>' + installed + '</aside></section>';
+    (!canInstallMods ? '<div class="modrinth-notice">Für Mod-Installation benötigst du ein Modloader-Profil: Fabric, Quilt, Forge oder NeoForge.</div>' : '') +
+    '<div class="modrinth-results-heading"><strong>Modrinth-Ergebnisse</strong><span>Offizielle Modrinth-API · maximal 20 Treffer</span></div><div class="modrinth-project-grid">' + results + '</div>' +
+    '<div class="eyebrow muted" style="margin-top:24px">CURSEFORGE</div><div class="modrinth-search-row"><div class="search-wrap"><span>⌕</span><input id="curseforge-query" placeholder="CurseForge durchsuchen…" maxlength="80"/></div>' +
+    '<button class="button primary" id="curseforge-search" ' + (curseforgeSearchRunning ? 'disabled' : '') + '>' + (curseforgeSearchRunning ? 'Suche …' : 'Suchen') + '</button></div>' +
+    (!curseforgeKeySet ? '<div class="modrinth-notice">CurseForge benötigt einen eigenen API-Key. Hinterlege ihn unter Einstellungen → Integrationen.</div>' : '') +
+    '<div class="modrinth-results-heading"><strong>CurseForge-Ergebnisse</strong><span>Maximal 20 Treffer</span></div><div class="modrinth-project-grid">' + cfResults + '</div>' +
+    '</div><aside class="modrinth-installed"><div class="modrinth-results-heading"><strong>Installierte Mods</strong><button class="text-button" id="refresh-profile-mods">↻ Aktualisieren</button></div>' + installed + '</aside></section>';
+}
+
+
+async function searchCurseForgeMods() {
+  const profile = activeProfile();
+  const query = ($('#curseforge-query')?.value || '').trim();
+  const gameVersion = selectedProfileVersion(profile);
+  if (!profile) return toast('Erstelle zuerst ein Profil.', 'error');
+  if (!curseforgeKeySet) return toast('Hinterlege zuerst deinen CurseForge-API-Key in den Einstellungen.', 'error');
+  if (!gameVersion) return toast('Die Minecraft-Version konnte nicht aufgelöst werden.', 'error');
+  if (query.length < 2) return toast('Bitte gib mindestens zwei Suchzeichen ein.', 'error');
+  curseforgeSearchRunning = true;
+  curseforgeSearchMessage = 'CurseForge wird durchsucht …';
+  if (activePage === 'mods') renderPage();
+  try {
+    const result = await call('search_curseforge_mods', { query, gameVersion, loader: profile.loader });
+    curseforgeResults = Array.isArray(result?.data) ? result.data : [];
+    curseforgeSearchMessage = curseforgeResults.length ? '' : 'Keine passenden Mods gefunden.';
+  } catch (error) {
+    curseforgeResults = [];
+    curseforgeSearchMessage = error.message || 'CurseForge-Suche fehlgeschlagen.';
+    toast(curseforgeSearchMessage, 'error');
+  } finally {
+    curseforgeSearchRunning = false;
+    if (activePage === 'mods') renderPage();
+  }
+}
+
+async function installCurseForgeMod(value) {
+  const profile = activeProfile();
+  if (!profile) return;
+  const [modId, fileId] = String(value).split(':').map(Number);
+  if (!Number.isSafeInteger(modId) || !Number.isSafeInteger(fileId) || modId <= 0 || fileId <= 0) {
+    return toast('CurseForge-Dateiauswahl ist ungültig.', 'error');
+  }
+  try {
+    const fileName = await call('install_curseforge_mod', { profileId: profile.id, modId, fileId });
+    await refreshInstalledProfileMods();
+    toast(fileName + ' von CurseForge installiert.');
+  } catch (error) {
+    toast(error.message || 'CurseForge-Mod konnte nicht installiert werden.', 'error');
+  }
+}
+
+async function refreshCurseForgeKeyStatus() {
+  if (!isTauri) return;
+  try { curseforgeKeySet = await call('curseforge_has_api_key'); }
+  catch { curseforgeKeySet = false; }
+}
+
+async function saveCurseForgeKey() {
+  const apiKey = ($('#curseforge-api-key')?.value || '').trim();
+  if (!apiKey) return toast('Bitte füge deinen CurseForge-API-Key ein.', 'error');
+  try {
+    await call('curseforge_set_api_key', { apiKey });
+    curseforgeKeySet = true;
+    $('#curseforge-api-key').value = '';
+    toast('CurseForge-API-Key sicher gespeichert.');
+    renderPage();
+  } catch (error) {
+    toast(error.message || 'CurseForge-Key konnte nicht gespeichert werden.', 'error');
+  }
+}
+
+async function clearCurseForgeKey() {
+  try {
+    await call('curseforge_clear_api_key');
+    curseforgeKeySet = false;
+    curseforgeResults = [];
+    toast('CurseForge-API-Key entfernt.');
+    renderPage();
+  } catch (error) {
+    toast(error.message || 'CurseForge-Key konnte nicht entfernt werden.', 'error');
+  }
+}
+
+async function refreshSpotifyNowPlaying() {
+  if (!spotifyConnected) {
+    spotifyNowPlaying = null;
+    if (activePage === 'settings') renderPage();
+    return;
+  }
+  try {
+    spotifyNowPlaying = await call('spotify_current_track');
+  } catch (error) {
+    spotifyNowPlaying = null;
+    toast(error.message || 'Spotify-Wiedergabe konnte nicht geladen werden.', 'error');
+  }
+  if (activePage === 'settings') renderPage();
+}
+
+async function startSpotifyLogin() {
+  const clientId = ($('#spotify-client-id')?.value || state.settings?.spotifyClientId || '').trim();
+  if (!clientId) return toast('Trage zuerst deine Spotify-Client-ID ein.', 'error');
+  try {
+    await call('spotify_begin_login', { clientId });
+    toast('Spotify-Anmeldung wurde im Browser geöffnet. Bestätige dort den Zugriff.');
+  } catch (error) {
+    toast(error.message || 'Spotify-Anmeldung konnte nicht gestartet werden.', 'error');
+  }
+}
+
+async function disconnectSpotify() {
+  try {
+    await call('spotify_disconnect');
+    spotifyConnected = false;
+    spotifyNowPlaying = null;
+    toast('Spotify wurde getrennt.');
+    renderPage();
+  } catch (error) {
+    toast(error.message || 'Spotify konnte nicht getrennt werden.', 'error');
+  }
+}
+
+async function setupSpotifyListeners() {
+  if (!isTauri) return;
+  try {
+    await listen('spotify-auth-complete', async event => {
+      spotifyConnected = Boolean(event.payload?.success);
+      toast(event.payload?.message || (spotifyConnected ? 'Spotify verbunden.' : 'Spotify-Anmeldung fehlgeschlagen.'), spotifyConnected ? 'info' : 'error');
+      if (spotifyConnected) await refreshSpotifyNowPlaying();
+      if (activePage === 'settings') renderPage();
+    });
+  } catch (error) {
+    console.warn('Spotify-Anmeldestatus konnte nicht verbunden werden:', error);
+  }
 }
 
 async function refreshInstalledProfileMods() {
@@ -314,7 +473,7 @@ async function searchModrinthProjects() {
   const query = ($('#modrinth-query')?.value || '').trim();
   const gameVersion = selectedProfileVersion(profile);
   if (!profile) return toast('Erstelle zuerst ein Profil.', 'error');
-  if (!['Fabric', 'Quilt'].includes(profile.loader)) return toast('Wähle für Mod-Installation zuerst Fabric oder Quilt im Profil-Editor.', 'error');
+  if (!['Fabric', 'Quilt', 'Forge', 'NeoForge'].includes(profile.loader)) return toast('Wähle für Mod-Installation zuerst einen Modloader im Profil-Editor.', 'error');
   if (!gameVersion) return toast('Die Minecraft-Version konnte nicht aufgelöst werden. Lade zuerst das Versionsmanifest.', 'error');
   if (query.length < 2) return toast('Bitte gib mindestens zwei Suchzeichen ein.', 'error');
   modrinthSearchRunning = true;
@@ -433,6 +592,23 @@ function settingsPage() {
           <div class="feature-note"><span>ⓘ</span><p>Shadxw verwendet den offiziellen Microsoft Device-Code-Flow und speichert nur das Refresh-Token im Windows Credential Manager. Wichtig: Eine Entra-App-Registrierung allein garantiert keinen Minecraft-Login. Minecraft Services muss die Client-ID akzeptieren; sonst kommt HTTP 403 „Invalid app registration“. Shadxw verwendet keine fremden Launcher-IDs oder Sitzungstokens.</p></div>
           <div class="account-settings-actions"><span>${minecraftAccount ? `Verbunden als ${escapeHtml(minecraftAccount.username)}` : 'Noch kein Minecraft-Konto verbunden'}</span>${minecraftAccount ? '<button class="button outline" id="settings-logout-account">Abmelden</button>' : '<button class="button outline" id="settings-connect-account">Konto verbinden</button>'}</div>
         </article>
+        <article class="settings-card integrations-card">
+          <div class="settings-card-heading"><div><div class="eyebrow muted">INTEGRATION / SPOTIFY</div><h3>Spotify</h3></div><span class="setting-icon">♫</span></div>
+          <div class="setting-row account-config-row"><div><strong>Spotify Client ID</strong><p>Deine öffentliche Client-ID aus dem Spotify Developer Dashboard. Kein Client Secret eintragen.</p></div><input id="spotify-client-id" class="wide-input" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="32 Zeichen" value="${escapeHtml(settings.spotifyClientId || '')}"/></div>
+          <div class="feature-note"><span>ⓘ</span><p>Shadxw verwendet OAuth Authorization Code mit PKCE. Refresh-Tokens werden im Windows Credential Manager gespeichert. Spotify Development Mode erfordert derzeit ein Premium-Konto des App-Inhabers und hat begrenzte Testnutzer.</p></div>
+          <div class="integration-actions"><span>${spotifyConnected ? 'Spotify ist verbunden.' : 'Spotify ist nicht verbunden.'}</span><div><button class="button outline" id="spotify-connect">${spotifyConnected ? 'Erneut verbinden' : 'Spotify verbinden'}</button>${spotifyConnected ? '<button class="button outline" id="spotify-disconnect">Trennen</button>' : ''}<button class="button outline" id="spotify-refresh" ${spotifyConnected ? '' : 'disabled'}>Aktuellen Titel laden</button></div></div>
+          <div class="spotify-now-playing" id="spotify-now-playing">${spotifyNowPlaying ? '<strong>' + escapeHtml(spotifyNowPlaying.trackName) + '</strong><span>' + escapeHtml(spotifyNowPlaying.artists) + '</span><small>' + escapeHtml(spotifyNowPlaying.album) + (spotifyNowPlaying.isPlaying ? ' · Läuft' : ' · Pausiert') + '</small>' : '<span>Kein aktueller Titel geladen.</span>'}</div>
+        </article>
+        <article class="settings-card integrations-card">
+          <div class="settings-card-heading"><div><div class="eyebrow muted">INTEGRATION / DISCORD</div><h3>Discord Rich Presence</h3></div><span class="setting-icon">◈</span></div>
+          <div class="setting-row account-config-row"><div><strong>Discord Application ID</strong><p>Die ID deiner Discord-App. Rich Presence erscheint, solange Minecraft läuft und Discord Desktop geöffnet ist.</p></div><input id="discord-application-id" class="wide-input" type="text" maxlength="20" inputmode="numeric" autocomplete="off" placeholder="17–20 Ziffern" value="${escapeHtml(settings.discordApplicationId || '')}"/></div>
+          <div class="feature-note"><span>ⓘ</span><p>Shadxw sendet nur Profilname und Minecraft-Version über Discord IPC. Für die Anzeige müssen passende Assets in deiner Discord-App eingerichtet sein; ohne ID bleibt die Integration aus.</p></div>
+        </article>
+        <article class="settings-card integrations-card">
+          <div class="settings-card-heading"><div><div class="eyebrow muted">INTEGRATION / CURSEFORGE</div><h3>CurseForge</h3></div><span class="setting-icon">C</span></div>
+          <div class="setting-row account-config-row"><div><strong>CurseForge API-Key</strong><p>${curseforgeKeySet ? 'Ein API-Key ist im Windows Credential Manager gespeichert.' : 'Ein eigener API-Key ist erforderlich. Er wird nicht in state.json abgelegt.'}</p></div><input id="curseforge-api-key" class="wide-input" type="password" autocomplete="new-password" spellcheck="false" placeholder="API-Key nur zum Speichern einfügen"/></div>
+          <div class="integration-actions"><span>${curseforgeKeySet ? 'API-Key gespeichert' : 'Noch kein API-Key hinterlegt'}</span><div><button class="button primary" id="curseforge-key-save">Key sicher speichern</button>${curseforgeKeySet ? '<button class="button outline" id="curseforge-key-clear">Key entfernen</button>' : ''}</div></div>
+        </article>
         <article class="settings-card"><div class="settings-card-heading"><div><div class="eyebrow muted">DARSTELLUNG</div><h3>Oberfläche</h3></div><span class="setting-icon">◐</span></div>
           <div class="setting-row"><div><strong>Akzentfarbe</strong><p>Die Highlight-Farbe im gesamten Launcher.</p></div><div class="color-options">${['#e8e8e8','#bdbdbd','#8a8a8a','#555555','#f7f7f7'].map(c => `<button class="color-swatch ${settings.accentColor === c ? 'chosen' : ''}" data-accent="${c}" style="--swatch:${c}" aria-label="Farbe ${c}"></button>`).join('')}<input type="color" id="custom-accent" value="${escapeHtml(settings.accentColor || '#e8e8e8')}" title="Eigene Farbe" /></div></div>
           <div class="setting-row"><div><strong>Sprache</strong><p>Sprache des Shadxw-Launchers.</p></div><select id="language-setting"><option value="de" ${settings.language === 'de' ? 'selected' : ''}>Deutsch</option><option value="en" ${settings.language === 'en' ? 'selected' : ''}>English</option></select></div>
@@ -476,6 +652,9 @@ $$('[data-activate-profile]').forEach(button => button.addEventListener('click',
 $$('[data-edit-profile]').forEach(button => button.addEventListener('click', () => showEditProfileModal(button.dataset.editProfile)));
 $$('[data-delete-profile]').forEach(button => button.addEventListener('click', () => deleteProfile(button.dataset.deleteProfile)));
   $('#mods-edit-profile')?.addEventListener('click', () => showEditProfileModal(activeProfile()?.id));
+  $('#curseforge-search')?.addEventListener('click', searchCurseForgeMods);
+  $('#curseforge-query')?.addEventListener('keydown', event => { if (event.key === 'Enter') searchCurseForgeMods(); });
+  $('[data-install-cf-mod]').forEach(button => button.addEventListener('click', () => installCurseForgeMod(button.dataset.installCfMod)));
   $('#modrinth-search')?.addEventListener('click', searchModrinthProjects);
   $('#modrinth-query')?.addEventListener('keydown', event => { if (event.key === 'Enter') searchModrinthProjects(); });
   $('#refresh-profile-mods')?.addEventListener('click', refreshInstalledProfileMods);
@@ -491,6 +670,11 @@ $$('[data-remove-mod]').forEach(button => button.addEventListener('click', () =>
   $('#custom-accent')?.addEventListener('input', event => { state.settings.accentColor = event.target.value; applyAccent(); });
   $('#motion-blur-intensity')?.addEventListener('input', event => { $('#motion-blur-output').textContent = `${event.target.value}%`; });
   $('#save-settings')?.addEventListener('click', saveSettings);
+  $('#curseforge-key-save')?.addEventListener('click', saveCurseForgeKey);
+  $('#curseforge-key-clear')?.addEventListener('click', clearCurseForgeKey);
+  $('#spotify-connect')?.addEventListener('click', startSpotifyLogin);
+  $('#spotify-disconnect')?.addEventListener('click', disconnectSpotify);
+  $('#spotify-refresh')?.addEventListener('click', refreshSpotifyNowPlaying);
   $('#open-profile-logs')?.addEventListener('click', openActiveProfileLogs);
   $('#connect-account')?.addEventListener('click', connectMicrosoftAccount);
   $('#settings-connect-account')?.addEventListener('click', connectMicrosoftAccount);
@@ -837,7 +1021,9 @@ async function saveSettings() {
     motionBlurEnabled: $('#motion-blur-enabled').checked,
     motionBlurQuality: $('#motion-blur-quality').value,
     motionBlurIntensity: Number($('#motion-blur-intensity').value),
-    microsoftClientId: ($('#microsoft-client-id')?.value || '').trim()
+    microsoftClientId: ($('#microsoft-client-id')?.value || '').trim(),
+    spotifyClientId: ($('#spotify-client-id')?.value || state.settings?.spotifyClientId || '').trim(),
+    discordApplicationId: ($('#discord-application-id')?.value || state.settings?.discordApplicationId || '').trim()
   };
   try { state = await call('save_settings', { settings }); }
   catch (error) {
@@ -853,6 +1039,9 @@ async function boot() {
   await refreshState();
   if (isTauri) {
     try { minecraftAccount = await call('get_account_status'); } catch { minecraftAccount = null; }
+    try { spotifyConnected = await call('spotify_is_connected'); } catch { spotifyConnected = false; }
+    await refreshCurseForgeKeyStatus();
+    await setupSpotifyListeners();
   }
   renderPage();
   if (isTauri) {
