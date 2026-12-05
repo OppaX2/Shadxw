@@ -1,0 +1,33 @@
+name: Validate Shadxw 0.6
+
+on:
+  push:
+    branches:
+      - feature/launcher-0.6-profile-editor-modrinth
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  frontend:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install launcher dependencies
+        run: npm install --no-audit --no-fund
+      - name: Build Vite frontend
+        run: npm run build
+
+  rust-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Compile and run Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
