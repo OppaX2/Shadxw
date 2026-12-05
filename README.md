@@ -1,4 +1,4 @@
-# Shadxw 0.5.3 — Reqwest dependency fix
+# Shadxw 0.6.0 Preview — Profile Editor and Modrinth
 
 Shadxw ist ein eigenständiger Minecraft-Java-Launcher für Windows 11 x64. Die Desktop-Oberfläche basiert auf Tauri 2, Vite und Rust. Ziel dieser Version ist der direkte Java-Start aus Shadxw heraus, ohne den offiziellen Minecraft Launcher zu öffnen.
 
@@ -6,6 +6,9 @@ Shadxw ist ein eigenständiger Minecraft-Java-Launcher für Windows 11 x64. Die 
 
 - Monochromes, schwarzes Launcher-UI mit dezenten Scan-/Shard-Animationen.
 - Profilverwaltung mit eigener Instanzstruktur.
+- Profil-Editor mit RAM-Zuweisung, Auflösung und Vollbild pro Instanz.
+- Modrinth-Modsuche passend zu Minecraft-Version und Fabric/Quilt.
+- Mods werden in den jeweiligen Instanzordner installiert und beim Download per SHA-1 geprüft.
 - Mojang-Versionsmanifest mit Release-, Snapshot-, Old-Beta- und Old-Alpha-Einträgen.
 - Minecraft-Installer für Client-JAR, Bibliotheken, Assets, Legacy-Asset-Aliases und SHA-1-Prüfung.
 - Automatische Java-JRE-Ermittlung anhand der Versionsmetadaten und Download einer passenden Windows-x64-JRE von Eclipse Adoptium.
@@ -56,7 +59,7 @@ Beim Start prüft Shadxw die Sitzung erneut, lädt bei Bedarf die zugehörige Ja
 - Direkter Start unterstützt in 0.5.1 zunächst **Vanilla**. Fabric, Forge, NeoForge und Quilt brauchen jeweils eigene Installer-/Launch-Profile und sind noch nicht eingebunden.
 - Windows x64 ist das Zielsystem.
 - Snapshot-/Legacy-Versionen werden nur gestartet, wenn Mojang für die jeweilige Version vollständige Client-/Bibliotheksmetadaten bereitstellt und die erforderlichen Dateien verfügbar sind.
-- Modrinth, CurseForge, Discord Rich Presence, Spotify und Ingame-HUD-Module sind noch nicht Teil dieser Version.
+- CurseForge, Discord Rich Presence, Spotify und ein Motion-Blur-Renderer sind noch nicht Teil dieser Preview. Modrinth unterstützt aktuell die Suche und den Download einzelner Fabric-/Quilt-JAR-Mods; benötigte Mod-Abhängigkeiten werden angezeigt, aber noch nicht automatisch nachinstalliert.
 - Motion-Blur-Optionen werden im Launcher gespeichert; der tatsächliche Ingame-Renderer gehört zur späteren Client-Mod.
 - Die Java-Runtime wird beim ersten Start einer Java-Hauptversion heruntergeladen; dafür wird zusätzlicher Speicherplatz benötigt.
 - Ohne eine gültige eigene App-ID kann die Microsoft-Anmeldung nicht gestartet werden. Selbst mit einer gültigen Entra-App-ID kann Minecraft Services den Zugriff bis zur zusätzlichen Freigabe ablehnen. Shadxw enthält absichtlich keine fremde oder nicht autorisierte Client-ID und bietet keinen Offline-/Auth-Bypass.
