@@ -1,6 +1,6 @@
 [package]
 name = "shadxw"
-version = "0.5.5"
+version = "0.6.0"
 description = "Shadxw Minecraft Client Launcher"
 authors = ["Shadxw"]
 edition = "2021"
