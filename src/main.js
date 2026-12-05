@@ -443,6 +443,11 @@ function settingsPage() {
           <div class="setting-row range-row"><div><strong>Stärke</strong><p>Zurückhaltender Blur statt starkem Nachziehen.</p></div><div class="range-control"><input id="motion-blur-intensity" type="range" min="5" max="55" step="1" value="${Number(settings.motionBlurIntensity ?? 22)}"/><output id="motion-blur-output">${Number(settings.motionBlurIntensity ?? 22)}%</output></div></div>
           <div class="feature-note"><span>ⓘ</span><p>Diese Optionen werden im Launcher gespeichert. Der eigentliche Ingame-Renderer ist noch nicht enthalten und wird erst nach weiteren FPS- und Kompatibilitätstests ergänzt. Bis dahin bleibt der Effekt im Spiel deaktiviert.</p></div>
         </article>
+        <article class="settings-card diagnostics-settings-card">
+          <div class="settings-card-heading"><div><div class="eyebrow muted">DIAGNOSE / SUPPORT</div><h3>Protokolle & Abstürze</h3></div><span class="setting-icon">⌁</span></div>
+          <div class="setting-row"><div><strong>Minecraft-Logs öffnen</strong><p>Öffnet den Log-Ordner des aktuell ausgewählten Profils. Bei einem Absturz bitte die aktuelle shadxw-launch.log prüfen.</p></div><button class="button outline" id="open-profile-logs">Ordner öffnen</button></div>
+          <div class="feature-note"><span>ⓘ</span><p>Shadxw erkennt jetzt den Minecraft-Prozess-Exit-Code. Spiel-Logs werden ab 10 MB automatisch rotiert; eine vorherige Datei bleibt als Backup erhalten.</p></div>
+        </article>
       </div>
       <aside class="settings-side"><div class="settings-side-card"><div class="side-orbit">S</div><div class="eyebrow">SHADXW CLIENT</div><h3>Dein Client.<br/><span>Deine Einstellungen.</span></h3><p>Diese Optionen gelten für die Launcher-Oberfläche. Ingame-Funktionen werden separat ergänzt.</p><div class="side-spec"><span>VERSION</span><strong>0.6.0 PREVIEW</strong></div><div class="side-spec"><span>FRAMEWORK</span><strong>TAURI 2 · RUST</strong></div><div class="side-spec"><span>PLATFORM</span><strong>WINDOWS 11</strong></div></div></aside>
     </section>
@@ -486,6 +491,7 @@ function bindPageEvents() {
   $('#custom-accent')?.addEventListener('input', event => { state.settings.accentColor = event.target.value; applyAccent(); });
   $('#motion-blur-intensity')?.addEventListener('input', event => { $('#motion-blur-output').textContent = `${event.target.value}%`; });
   $('#save-settings')?.addEventListener('click', saveSettings);
+  $('#open-profile-logs')?.addEventListener('click', openActiveProfileLogs);
   $('#connect-account')?.addEventListener('click', connectMicrosoftAccount);
   $('#settings-connect-account')?.addEventListener('click', connectMicrosoftAccount);
   $('#logout-account')?.addEventListener('click', logoutMicrosoftAccount);
@@ -778,12 +784,36 @@ async function launchMinecraft() {
     renderPage();
   }
 }
+
+async function openActiveProfileLogs() {
+  try {
+    const path = await call('open_active_profile_logs');
+    toast('Minecraft-Logordner geöffnet: ' + path);
+  } catch (error) {
+    toast(error.message || 'Logordner konnte nicht geöffnet werden.', 'error');
+  }
+}
+
 async function setupInstallProgressListener() {
   if (!isTauri) return;
   try {
     await listen('minecraft-install-progress', event => updateInstallProgress(event.payload));
   } catch (error) {
     console.warn('Installationsfortschritt konnte nicht verbunden werden:', error);
+  }
+  try {
+    await listen('minecraft-process-exited', event => {
+      const result = event.payload || {};
+      $('#runtime-status').textContent = result.success ? 'Minecraft beendet' : 'Minecraft mit Fehler beendet';
+      if (result.success) {
+        toast('Minecraft wurde beendet.');
+      } else {
+        const code = result.exitCode === null || result.exitCode === undefined ? 'unbekannt' : String(result.exitCode);
+        toast('Minecraft wurde mit Exit-Code ' + code + ' beendet. Log: ' + (result.logPath || 'Logdatei nicht gefunden'), 'error');
+      }
+    });
+  } catch (error) {
+    console.warn('Minecraft-Prozessdiagnostik konnte nicht verbunden werden:', error);
   }
 }
 
