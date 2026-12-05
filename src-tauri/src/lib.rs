@@ -1696,7 +1696,7 @@ async fn prepare_installer_modloader_profile(
     let install_target = root.to_path_buf();
     let installer_path_for_thread = installer_path.clone();
     let java_path_for_thread = java_path.clone();
-    let loader_arg = if loader == "NeoForge" { "--install-client" } else { "--installClient" };
+    let loader_arg = if loader == "NeoForge" { "--install-client".to_string() } else { "--installClient".to_string() };
     let output = tauri::async_runtime::spawn_blocking(move || {
         Command::new(java_path_for_thread)
             .arg("-Djava.awt.headless=true")
