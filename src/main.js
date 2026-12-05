@@ -213,8 +213,7 @@ function showEditProfileModal(profileId) {
     '<option value="' + escapeHtml(version.id) + '" ' + (version.id === profile.version ? 'selected' : '') + '>' + escapeHtml(version.id) + '</option>'
   ).join('');
   const loaderOptions = ['Vanilla', 'Fabric', 'Quilt', 'Forge', 'NeoForge'].map(loader => {
-    const disabled = ['Forge', 'NeoForge'].includes(loader) && profile.loader !== loader ? 'disabled' : '';
-    return '<option value="' + loader + '" ' + (profile.loader === loader ? 'selected' : '') + ' ' + disabled + '>' + loader + '</option>';
+    return '<option value="' + loader + '" ' + (profile.loader === loader ? 'selected' : '') + '>' + loader + '</option>';
   }).join('');
 
   $('#modal-root').innerHTML = [
@@ -500,7 +499,7 @@ async function installModrinthProject(projectId) {
     const result = await call('install_modrinth_project', { profileId: profile.id, projectId });
     await refreshInstalledProfileMods();
     const dependencyNote = result.requiredDependencies?.length
-      ? ' · erforderliche Mod-Abhängigkeiten separat installieren: ' + result.requiredDependencies.join(', ')
+      ? ' · automatische Abhängigkeiten installiert: ' + result.requiredDependencies.join(', ')
       : '';
     toast(result.fileName + ' installiert' + dependencyNote + '.');
   } catch (error) {
@@ -595,7 +594,7 @@ function settingsPage() {
         <article class="settings-card integrations-card">
           <div class="settings-card-heading"><div><div class="eyebrow muted">INTEGRATION / SPOTIFY</div><h3>Spotify</h3></div><span class="setting-icon">♫</span></div>
           <div class="setting-row account-config-row"><div><strong>Spotify Client ID</strong><p>Deine öffentliche Client-ID aus dem Spotify Developer Dashboard. Kein Client Secret eintragen.</p></div><input id="spotify-client-id" class="wide-input" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="32 Zeichen" value="${escapeHtml(settings.spotifyClientId || '')}"/></div>
-          <div class="feature-note"><span>ⓘ</span><p>Shadxw verwendet OAuth Authorization Code mit PKCE. Refresh-Tokens werden im Windows Credential Manager gespeichert. Spotify Development Mode erfordert derzeit ein Premium-Konto des App-Inhabers und hat begrenzte Testnutzer.</p></div>
+          <div class="feature-note"><span>ⓘ</span><p>Shadxw verwendet OAuth Authorization Code mit PKCE. Refresh-Tokens werden im Windows Credential Manager gespeichert. Registriere exakt die Redirect-URI http://127.0.0.1/callback (ohne Port); Shadxw weist beim Login einen freien Port zu. Spotify Development Mode hat eigene Zugangsvoraussetzungen und Nutzerlimits.</p></div>
           <div class="integration-actions"><span>${spotifyConnected ? 'Spotify ist verbunden.' : 'Spotify ist nicht verbunden.'}</span><div><button class="button outline" id="spotify-connect">${spotifyConnected ? 'Erneut verbinden' : 'Spotify verbinden'}</button>${spotifyConnected ? '<button class="button outline" id="spotify-disconnect">Trennen</button>' : ''}<button class="button outline" id="spotify-refresh" ${spotifyConnected ? '' : 'disabled'}>Aktuellen Titel laden</button></div></div>
           <div class="spotify-now-playing" id="spotify-now-playing">${spotifyNowPlaying ? '<strong>' + escapeHtml(spotifyNowPlaying.trackName) + '</strong><span>' + escapeHtml(spotifyNowPlaying.artists) + '</span><small>' + escapeHtml(spotifyNowPlaying.album) + (spotifyNowPlaying.isPlaying ? ' · Läuft' : ' · Pausiert') + '</small>' : '<span>Kein aktueller Titel geladen.</span>'}</div>
         </article>
@@ -654,7 +653,7 @@ $$('[data-delete-profile]').forEach(button => button.addEventListener('click', (
   $('#mods-edit-profile')?.addEventListener('click', () => showEditProfileModal(activeProfile()?.id));
   $('#curseforge-search')?.addEventListener('click', searchCurseForgeMods);
   $('#curseforge-query')?.addEventListener('keydown', event => { if (event.key === 'Enter') searchCurseForgeMods(); });
-  $('[data-install-cf-mod]').forEach(button => button.addEventListener('click', () => installCurseForgeMod(button.dataset.installCfMod)));
+  $$('[data-install-cf-mod]').forEach(button => button.addEventListener('click', () => installCurseForgeMod(button.dataset.installCfMod)));
   $('#modrinth-search')?.addEventListener('click', searchModrinthProjects);
   $('#modrinth-query')?.addEventListener('keydown', event => { if (event.key === 'Enter') searchModrinthProjects(); });
   $('#refresh-profile-mods')?.addEventListener('click', refreshInstalledProfileMods);
@@ -683,7 +682,7 @@ $$('[data-remove-mod]').forEach(button => button.addEventListener('click', () =>
 }
 
 function showCreateProfileModal() {
-  $('#modal-root').innerHTML = `<div class="modal-backdrop" id="modal-backdrop"><div class="modal-card"><button class="modal-close" id="close-modal">×</button><div class="eyebrow muted">PROFIL ANLEGEN</div><h2>Profil erstellen</h2><p>Gib deinem Setup einen Namen und wähle eine Startversion.</p><label class="field-label" for="new-profile-name">PROFILNAME</label><input id="new-profile-name" class="modal-input" maxlength="32" placeholder="z. B. PvP 1.8.9" autofocus/><label class="field-label" for="new-profile-version">MINECRAFT VERSION</label><select id="new-profile-version" class="modal-input"><option value="latest-release">Neueste Release-Version</option>${versions.filter(v => v.type === 'release').slice(0, 40).map(v => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.id)}</option>`).join('')}</select><label class="field-label" for="new-profile-loader">MODLOADER</label><select id="new-profile-loader" class="modal-input"><option>Vanilla</option><option>Fabric</option><option>Quilt</option><option disabled>Forge · folgt</option><option disabled>NeoForge · folgt</option></select><div class="modal-actions"><button class="button outline" id="cancel-modal">Abbrechen</button><button class="button primary" id="create-profile-confirm">Profil erstellen <span>→</span></button></div></div></div>`;
+  $('#modal-root').innerHTML = `<div class="modal-backdrop" id="modal-backdrop"><div class="modal-card"><button class="modal-close" id="close-modal">×</button><div class="eyebrow muted">PROFIL ANLEGEN</div><h2>Profil erstellen</h2><p>Gib deinem Setup einen Namen und wähle eine Startversion.</p><label class="field-label" for="new-profile-name">PROFILNAME</label><input id="new-profile-name" class="modal-input" maxlength="32" placeholder="z. B. PvP 1.8.9" autofocus/><label class="field-label" for="new-profile-version">MINECRAFT VERSION</label><select id="new-profile-version" class="modal-input"><option value="latest-release">Neueste Release-Version</option>${versions.filter(v => v.type === 'release').slice(0, 40).map(v => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.id)}</option>`).join('')}</select><label class="field-label" for="new-profile-loader">MODLOADER</label><select id="new-profile-loader" class="modal-input"><option>Vanilla</option><option>Fabric</option><option>Quilt</option><option>Forge</option><option>NeoForge</option></select><div class="modal-actions"><button class="button outline" id="cancel-modal">Abbrechen</button><button class="button primary" id="create-profile-confirm">Profil erstellen <span>→</span></button></div></div></div>`;
   const close = () => $('#modal-root').innerHTML = '';
   $('#close-modal').addEventListener('click', close); $('#cancel-modal').addEventListener('click', close);
   $('#modal-backdrop').addEventListener('click', e => { if (e.target.id === 'modal-backdrop') close(); });
@@ -840,9 +839,6 @@ async function onHomePlay() {
     toast('Versionsmanifest wird geladen. Wähle anschließend eine Release-Version.');
     return;
   }
-  if (profile?.loader === 'Forge' || profile?.loader === 'NeoForge') {
-    return toast(`${profile.loader} benötigt noch die offizielle Installer-Processor-Integration. Fabric und Quilt können bereits direkt gestartet werden.`, 'error');
-  }
   if (!minecraftAccount) {
     const connected = await connectMicrosoftAccount();
     if (!connected) return;
@@ -948,9 +944,6 @@ async function launchMinecraft() {
   if (!isTauri) return toast('Der direkte Spielstart benötigt die installierte Shadxw-Desktop-App.', 'error');
   if (launchRunning || installRunning) return;
   const profile = activeProfile();
-  if (profile?.loader === 'Forge' || profile?.loader === 'NeoForge') {
-    return toast(`${profile.loader} wird in einer späteren Version ergänzt. Fabric und Quilt sind bereits integriert.`, 'error');
-  }
   launchRunning = true;
   renderPage();
   try {
