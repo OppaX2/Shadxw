@@ -1094,6 +1094,30 @@ async fn install_modrinth_project(app: AppHandle, profile_id: String, project_id
     })
 }
 
+
+fn rotate_minecraft_log_if_needed(path: &Path) -> Result<(), String> {
+    let Ok(metadata) = fs::metadata(path) else { return Ok(()); };
+    if metadata.len() < 10 * 1024 * 1024 {
+        return Ok(());
+    }
+    let previous = path.with_file_name("shadxw-launch.previous.log");
+    if previous.exists() {
+        fs::remove_file(&previous)
+            .map_err(|error| format!("Vorheriges Minecraft-Log konnte nicht rotiert werden: {error}"))?;
+    }
+    fs::rename(path, &previous)
+        .map_err(|error| format!("Minecraft-Log konnte nicht rotiert werden: {error}"))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MinecraftProcessExit {
+    process_id: u32,
+    success: bool,
+    exit_code: Option<i32>,
+    log_path: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LaunchResult {
@@ -1505,6 +1529,22 @@ fn merge_modloader_metadata(
 }
 
 #[tauri::command]
+fn open_active_profile_logs(app: AppHandle) -> Result<String, String> {
+    let state = read_state(&app)?;
+    let profile = state.profiles.iter()
+        .find(|profile| profile.id == state.active_profile_id)
+        .ok_or_else(|| "Aktives Profil wurde nicht gefunden.".to_string())?;
+    let logs_dir = game_root(&app)?.join("instances").join(&profile.id).join("logs");
+    fs::create_dir_all(&logs_dir).map_err(|error| format!("Log-Ordner konnte nicht erstellt werden: {error}"))?;
+    if !cfg!(target_os = "windows") {
+        return Err("Das Öffnen des Explorer-Ordners wird derzeit nur unter Windows unterstützt.".to_string());
+    }
+    Command::new("explorer.exe").arg(&logs_dir).spawn()
+        .map_err(|error| format!("Windows-Explorer konnte nicht geöffnet werden: {error}"))?;
+    Ok(logs_dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
     let state = read_state(&app)?;
     let profile = state.profiles.iter()
@@ -1622,7 +1662,9 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
 
     let logs_dir = game_dir.join("logs");
     fs::create_dir_all(&logs_dir).map_err(|error| error.to_string())?;
-    let log_file = fs::OpenOptions::new().create(true).append(true).open(logs_dir.join("shadxw-launch.log"))
+    let log_path = logs_dir.join("shadxw-launch.log");
+    rotate_minecraft_log_if_needed(&log_path)?;
+    let log_file = fs::OpenOptions::new().create(true).append(true).open(&log_path)
         .map_err(|error| format!("Minecraft-Logdatei konnte nicht geöffnet werden: {error}"))?;
     let stderr_file = log_file.try_clone().map_err(|error| error.to_string())?;
     let mut command = Command::new(&java_path);
@@ -1631,14 +1673,34 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
         .stderr(Stdio::from(stderr_file));
-    let child = command.spawn()
-        .map_err(|error| format!("Minecraft konnte nicht gestartet werden: {error}. Logdatei: {}", logs_dir.join("shadxw-launch.log").display()))?;
+    let mut child = command.spawn()
+        .map_err(|error| format!("Minecraft konnte nicht gestartet werden: {error}. Logdatei: {}", log_path.display()))?;
+    let process_id = child.id();
+    let app_for_exit = app.clone();
+    let log_path_for_exit = log_path.to_string_lossy().to_string();
+    std::thread::spawn(move || {
+        let event = match child.wait() {
+            Ok(status) => MinecraftProcessExit {
+                process_id,
+                success: status.success(),
+                exit_code: status.code(),
+                log_path: log_path_for_exit,
+            },
+            Err(_) => MinecraftProcessExit {
+                process_id,
+                success: false,
+                exit_code: None,
+                log_path: log_path_for_exit,
+            },
+        };
+        let _ = app_for_exit.emit("minecraft-process-exited", event);
+    });
 
     Ok(LaunchResult {
         version_id,
         profile_name: profile.name.clone(),
         java_path: java_path.to_string_lossy().to_string(),
-        process_id: child.id(),
+        process_id,
     })
 }
 
@@ -1659,6 +1721,7 @@ pub fn run() {
             list_profile_mods,
             remove_profile_mod,
             install_modrinth_project,
+            open_active_profile_logs,
             auth::begin_login,
             auth::poll_login,
             auth::cancel_login,
