@@ -30,8 +30,12 @@ let launchRunning = false;
 let minecraftAccount = null;
 let loginCancelled = false;
 let loginInProgress = false;
+let modrinthResults = [];
+let installedProfileMods = [];
+let modrinthSearchMessage = '';
+let modrinthSearchRunning = false;
 
-const pageLabels = { home: 'Spielen', profiles: 'Profile', versions: 'Versionen', settings: 'Einstellungen' };
+const pageLabels = { home: 'Spielen', profiles: 'Profile', versions: 'Versionen', mods: 'Modrinth', settings: 'Einstellungen' };
 
 async function call(command, args = {}) {
   if (!isTauri) throw new Error('Diese Funktion benötigt den Shadxw Desktop-Launcher.');
@@ -79,9 +83,10 @@ function updateBrandBadge() {
 
 function navigate(page) {
   activePage = page;
-  $$('.nav-item[data-page]').forEach(button => button.classList.toggle('active', button.dataset.page === page));
+  $('.nav-item[data-page]').forEach(button => button.classList.toggle('active', button.dataset.page === page));
   $('#page-title').textContent = pageLabels[page] || 'Übersicht';
   renderPage();
+  if (page === 'mods') refreshInstalledProfileMods();
 }
 
 function renderPage() {
@@ -90,6 +95,7 @@ function renderPage() {
   if (activePage === 'home') view.innerHTML = homePage();
   if (activePage === 'profiles') view.innerHTML = profilesPage();
   if (activePage === 'versions') view.innerHTML = versionsPage();
+  if (activePage === 'mods') view.innerHTML = modsPage();
   if (activePage === 'settings') view.innerHTML = settingsPage();
   bindPageEvents();
 }
@@ -173,7 +179,7 @@ function profilesPage() {
     <section class="page-intro page-enter"><div class="eyebrow muted">MINECRAFT / PROFILE</div><h1>Profile</h1><p>Getrennte Versionen, Modloader und Einstellungen für jedes Setup.</p></section>
     <section class="toolbar"><div class="search-wrap"><span>⌕</span><input id="profile-search" placeholder="Profile durchsuchen…" /></div><button class="button primary" id="new-profile"><span>＋</span> Neues Profil</button></section>
     <section class="profile-grid" id="profile-list">${state.profiles.map(profileCard).join('')}</section>
-    <div class="info-strip"><span class="info-icon">ⓘ</span><span>Profile speichern ihre Version, ihren Modloader und später separat Mods, Shader, Resourcepacks und Configs.</span></div>
+    <div class="info-strip"><span class="info-icon">ⓘ</span><span>Jedes Profil besitzt eigene RAM-, Auflösungs- und Vollbild-Einstellungen. Mods werden getrennt im jeweiligen Instanzordner installiert.</span></div>
   `;
 }
 
@@ -182,8 +188,189 @@ function profileCard(profile) {
   return `<article class="profile-card ${active ? 'selected' : ''}" data-profile-name="${escapeHtml(profile.name.toLowerCase())}">
     <div class="profile-card-top"><div class="profile-symbol">${escapeHtml(profile.name.slice(0, 1).toUpperCase())}</div><span class="profile-badge ${active ? 'active' : ''}">${active ? 'AKTIV' : 'BEREIT'}</span></div>
     <h3>${escapeHtml(profile.name)}</h3><p>${escapeHtml(profile.version === 'latest-release' ? 'Neueste Release-Version' : profile.version)} <span>·</span> ${escapeHtml(profile.loader || 'Vanilla')}</p>
-    <div class="profile-card-bottom"><button class="button ${active ? 'subtle' : 'outline'}" data-activate-profile="${escapeHtml(profile.id)}" ${active ? 'disabled' : ''}>${active ? 'Ausgewählt' : 'Aktivieren'}</button><button class="icon-button danger-quiet" data-delete-profile="${escapeHtml(profile.id)}" title="Profil löschen">⌫</button></div>
-  </article>`;
+    <div class="profile-card-bottom"><button class="button ${active ? 'subtle' : 'outline'}" data-activate-profile="${escapeHtml(profile.id)}" ${active ? 'disabled' : ''}>${active ? 'Ausgewählt' : 'Aktivieren'}</button><button class="button outline profile-edit-button" data-edit-profile="${escapeHtml(profile.id)}">Bearbeiten</button><button class="icon-button danger-quiet" data-delete-profile="${escapeHtml(profile.id)}" title="Profil löschen">⌫</button></div>
+  </article>
+}
+
+function showEditProfileModal(profileId) {
+  const profile = state.profiles.find(item => item.id === profileId);
+  if (!profile) return toast('Profil wurde nicht gefunden.', 'error');
+  const releaseOptions = versions.filter(version => version.type === 'release').slice(0, 100);
+  const knownVersion = releaseOptions.some(version => version.id === profile.version);
+  const versionOptions = `${knownVersion || profile.version === 'latest-release' ? '' : `<option value="${escapeHtml(profile.version)}" selected>${escapeHtml(profile.version)}</option>`}${releaseOptions.map(version => `<option value="${escapeHtml(version.id)}" ${version.id === profile.version ? 'selected' : ''}>${escapeHtml(version.id)}</option>`).join('')}`;
+  $('#modal-root').innerHTML = `
+    <div class="modal-backdrop" id="profile-edit-backdrop">
+      <div class="modal-card profile-editor-modal">
+        <button class="modal-close" id="profile-edit-close">×</button>
+        <div class="eyebrow muted">SHADXW / PROFILE EDITOR</div>
+        <h2>Profil bearbeiten</h2>
+        <p>Diese Einstellungen gelten nur für „${escapeHtml(profile.name)}“.</p>
+        <label class="field-label" for="edit-profile-name">PROFILNAME</label>
+        <input id="edit-profile-name" class="modal-input" maxlength="32" value="${escapeHtml(profile.name)}"/>
+        <label class="field-label" for="edit-profile-version">MINECRAFT-VERSION</label>
+        <select id="edit-profile-version" class="modal-input">
+          <option value="latest-release" ${profile.version === 'latest-release' ? 'selected' : ''}>Neueste Release-Version</option>
+          ${versionOptions}
+        </select>
+        <label class="field-label" for="edit-profile-loader">MODLOADER</label>
+        <select id="edit-profile-loader" class="modal-input">
+          ${['Vanilla','Fabric','Quilt','Forge','NeoForge'].map(loader => `<option value="${loader}" ${profile.loader === loader ? 'selected' : ''} ${['Forge','NeoForge'].includes(loader) ? 'disabled' : ''}>${loader}</option>`).join('')}
+        </select>
+        <div class="profile-editor-grid">
+          <div><label class="field-label" for="edit-profile-memory">RAM-ZUWEISUNG (MB)</label><input id="edit-profile-memory" class="modal-input" type="number" min="1024" max="32768" step="256" value="${Number(profile.memoryMb || 4096)}"/></div>
+          <div><label class="field-label" for="edit-profile-width">AUFLÖSUNG BREITE</label><input id="edit-profile-width" class="modal-input" type="number" min="640" max="3840" step="1" value="${Number(profile.gameWidth || 1280)}"/></div>
+          <div><label class="field-label" for="edit-profile-height">AUFLÖSUNG HÖHE</label><input id="edit-profile-height" class="modal-input" type="number" min="360" max="2160" step="1" value="${Number(profile.gameHeight || 720)}"/></div>
+        </div>
+        <label class="profile-fullscreen-option"><input id="edit-profile-fullscreen" type="checkbox" ${profile.fullscreen ? 'checked' : ''}/> Minecraft im Vollbild starten</label>
+        <div class="modal-actions"><button class="button outline" id="profile-edit-cancel">Abbrechen</button><button class="button primary" id="profile-edit-save">Änderungen speichern <span>→</span></button></div>
+      </div>
+    </div>`;
+  const close = () => $('#modal-root').innerHTML = '';
+  $('#profile-edit-close').addEventListener('click', close);
+  $('#profile-edit-cancel').addEventListener('click', close);
+  $('#profile-edit-backdrop').addEventListener('click', event => { if (event.target.id === 'profile-edit-backdrop') close(); });
+  $('#profile-edit-save').addEventListener('click', async () => {
+    const values = {
+      profileId: profile.id,
+      name: $('#edit-profile-name').value.trim(),
+      version: $('#edit-profile-version').value,
+      loader: $('#edit-profile-loader').value,
+      memoryMb: Number($('#edit-profile-memory').value),
+      gameWidth: Number($('#edit-profile-width').value),
+      gameHeight: Number($('#edit-profile-height').value),
+      fullscreen: $('#edit-profile-fullscreen').checked
+    };
+    if (!values.name) return toast('Bitte gib einen Profilnamen ein.', 'error');
+    if (!Number.isInteger(values.memoryMb) || values.memoryMb < 1024 || values.memoryMb > 32768) return toast('RAM muss zwischen 1024 und 32768 MB liegen.', 'error');
+    if (!Number.isInteger(values.gameWidth) || !Number.isInteger(values.gameHeight) || values.gameWidth < 640 || values.gameWidth > 3840 || values.gameHeight < 360 || values.gameHeight > 2160) return toast('Ungültige Auflösung.', 'error');
+    try {
+      state = await call('update_profile', values);
+      close();
+      renderPage();
+      toast(`Profil „${values.name}“ aktualisiert.`);
+    } catch (error) {
+      if (isTauri) return toast(error.message || 'Profil konnte nicht gespeichert werden.', 'error');
+      Object.assign(profile, { name: values.name, version: values.version, loader: values.loader, memoryMb: values.memoryMb, gameWidth: values.gameWidth, gameHeight: values.gameHeight, fullscreen: values.fullscreen });
+      localStorage.setItem('shadxw-preview-state', JSON.stringify(state));
+      close(); renderPage(); toast('Profil in der Vorschau aktualisiert.');
+    }
+  });
+}
+`;
+}
+
+
+function modrinthProjectCard(project) {
+  const icon = typeof project.icon_url === 'string' && project.icon_url.startsWith('https://cdn.modrinth.com/')
+    ? `<img class="modrinth-project-icon" src="${escapeHtml(project.icon_url)}" alt="" loading="lazy" referrerpolicy="no-referrer"/>`
+    : '<div class="modrinth-project-icon fallback-icon">M</div>';
+  const categories = (project.display_categories || project.categories || []).slice(0, 3).map(escapeHtml).join(' · ');
+  return `
+    <article class="modrinth-project-card">
+      <div class="modrinth-card-top">${icon}<div class="modrinth-project-heading"><strong>${escapeHtml(project.title || 'Unbenanntes Projekt')}</strong><small>von ${escapeHtml(project.author || 'Unbekannt')}</small></div></div>
+      <p>${escapeHtml(project.description || 'Keine Beschreibung verfügbar.')}</p>
+      <div class="modrinth-project-meta"><span>${Number(project.downloads || 0).toLocaleString('de-DE')} Downloads</span><span>${categories || 'Minecraft Mod'}</span></div>
+      <button class="button outline modrinth-install-button" data-install-mod="${escapeHtml(project.project_id || '')}">Installieren</button>
+    </article>`;
+}
+
+function modsPage() {
+  const profile = activeProfile();
+  const version = selectedProfileVersion(profile) || profile?.version || '—';
+  const canInstallMods = ['Fabric', 'Quilt'].includes(profile?.loader);
+  const installed = installedProfileMods.length
+    ? installedProfileMods.map(mod => `<div class="installed-mod-row"><span class="installed-mod-name">${escapeHtml(mod.fileName)}</span><small>${formatBytes(Number(mod.sizeBytes || 0))}</small><button class="icon-button danger-quiet" data-remove-mod="${escapeHtml(mod.fileName)}" title="Mod entfernen">⌫</button></div>`).join('')
+    : '<div class="installed-mod-empty">In diesem Profil sind noch keine JAR-Mods installiert.</div>';
+  const results = modrinthResults.length
+    ? modrinthResults.map(modrinthProjectCard).join('')
+    : `<div class="modrinth-empty">${escapeHtml(modrinthSearchMessage || 'Suche nach Mods, die zu deinem Profil passen.')}</div>`;
+  return `
+    <section class="page-intro page-enter"><div class="eyebrow muted">SHADXW / MODRINTH</div><h1>Mods</h1><p>Modrinth-Projekte passend zur Minecraft-Version und zum Modloader deines aktiven Profils.</p></section>
+    <section class="modrinth-profile-strip">
+      <div><small>AKTIVES PROFIL</small><strong>${escapeHtml(profile?.name || 'Kein Profil')}</strong></div>
+      <div><small>MINECRAFT</small><strong>${escapeHtml(version)}</strong></div>
+      <div><small>MODLOADER</small><strong>${escapeHtml(profile?.loader || '—')}</strong></div>
+      <button class="button outline" id="mods-edit-profile">Profil bearbeiten</button>
+    </section>
+    <section class="modrinth-shell">
+      <div class="modrinth-main">
+        <div class="modrinth-search-row"><div class="search-wrap"><span>⌕</span><input id="modrinth-query" placeholder="Mod suchen – z. B. Sodium, Xaero's Minimap…" maxlength="80"/></div><button class="button primary" id="modrinth-search" ${modrinthSearchRunning ? 'disabled' : ''}>${modrinthSearchRunning ? 'Suche …' : 'Suchen'}</button></div>
+        ${!canInstallMods ? '<div class="modrinth-notice">Mod-Installation benötigt aktuell Fabric oder Quilt. Ändere den Modloader im Profil-Editor.</div>' : ''}
+        <div class="modrinth-results-heading"><strong>Suchergebnisse</strong><span>Offizielle Modrinth-API · maximal 20 Treffer</span></div>
+        <div class="modrinth-project-grid">${results}</div>
+      </div>
+      <aside class="modrinth-installed">
+        <div class="modrinth-results-heading"><strong>Installierte Mods</strong><button class="text-button" id="refresh-profile-mods">↻ Aktualisieren</button></div>
+        ${installed}
+      </aside>
+    </section>`;
+}
+
+async function refreshInstalledProfileMods() {
+  const profile = activeProfile();
+  if (!profile || !isTauri) {
+    installedProfileMods = [];
+    return;
+  }
+  try {
+    installedProfileMods = await call('list_profile_mods', { profileId: profile.id });
+  } catch (error) {
+    installedProfileMods = [];
+    toast(error.message || 'Installierte Mods konnten nicht geladen werden.', 'error');
+  }
+  if (activePage === 'mods') renderPage();
+}
+
+async function searchModrinthProjects() {
+  const profile = activeProfile();
+  const query = ($('#modrinth-query')?.value || '').trim();
+  const gameVersion = selectedProfileVersion(profile);
+  if (!profile) return toast('Erstelle zuerst ein Profil.', 'error');
+  if (!['Fabric', 'Quilt'].includes(profile.loader)) return toast('Wähle für Mod-Installation zuerst Fabric oder Quilt im Profil-Editor.', 'error');
+  if (!gameVersion) return toast('Die Minecraft-Version konnte nicht aufgelöst werden. Lade zuerst das Versionsmanifest.', 'error');
+  if (query.length < 2) return toast('Bitte gib mindestens zwei Suchzeichen ein.', 'error');
+  modrinthSearchRunning = true;
+  modrinthSearchMessage = 'Modrinth wird durchsucht …';
+  if (activePage === 'mods') renderPage();
+  try {
+    const result = await call('search_modrinth_projects', { query, gameVersion, loader: profile.loader });
+    modrinthResults = Array.isArray(result?.hits) ? result.hits : [];
+    modrinthSearchMessage = modrinthResults.length ? '' : 'Keine passenden Mods gefunden.';
+  } catch (error) {
+    modrinthResults = [];
+    modrinthSearchMessage = error.message || 'Modrinth-Suche fehlgeschlagen.';
+    toast(modrinthSearchMessage, 'error');
+  } finally {
+    modrinthSearchRunning = false;
+    if (activePage === 'mods') renderPage();
+  }
+}
+
+async function installModrinthProject(projectId) {
+  const profile = activeProfile();
+  if (!profile) return;
+  try {
+    const result = await call('install_modrinth_project', { profileId: profile.id, projectId });
+    await refreshInstalledProfileMods();
+    const dependencyNote = result.requiredDependencies?.length
+      ? ` · benötigt außerdem ${result.requiredDependencies.length} Abhängigkeit(en)`
+      : '';
+    toast(`${result.fileName} installiert${dependencyNote}.`);
+  } catch (error) {
+    toast(error.message || 'Mod konnte nicht installiert werden.', 'error');
+  }
+}
+
+async function removeInstalledProfileMod(fileName) {
+  const profile = activeProfile();
+  if (!profile || !confirm(`Mod „${fileName}“ aus diesem Profil entfernen?`)) return;
+  try {
+    await call('remove_profile_mod', { profileId: profile.id, fileName });
+    await refreshInstalledProfileMods();
+    toast('Mod entfernt.');
+  } catch (error) {
+    toast(error.message || 'Mod konnte nicht entfernt werden.', 'error');
+  }
 }
 
 function versionsPage() {
@@ -292,8 +479,15 @@ function bindPageEvents() {
     const query = event.target.value.toLowerCase();
     $$('.profile-card').forEach(card => card.hidden = !card.dataset.profileName.includes(query));
   });
-  $$('[data-activate-profile]').forEach(button => button.addEventListener('click', () => activateProfile(button.dataset.activateProfile)));
-  $$('[data-delete-profile]').forEach(button => button.addEventListener('click', () => deleteProfile(button.dataset.deleteProfile)));
+  $('[data-activate-profile]').forEach(button => button.addEventListener('click', () => activateProfile(button.dataset.activateProfile)));
+  $('[data-edit-profile]').forEach(button => button.addEventListener('click', () => showEditProfileModal(button.dataset.editProfile)));
+  $('[data-delete-profile]').forEach(button => button.addEventListener('click', () => deleteProfile(button.dataset.deleteProfile)));
+  $('#mods-edit-profile')?.addEventListener('click', () => showEditProfileModal(activeProfile()?.id));
+  $('#modrinth-search')?.addEventListener('click', searchModrinthProjects);
+  $('#modrinth-query')?.addEventListener('keydown', event => { if (event.key === 'Enter') searchModrinthProjects(); });
+  $('#refresh-profile-mods')?.addEventListener('click', refreshInstalledProfileMods);
+  $('[data-install-mod]').forEach(button => button.addEventListener('click', () => installModrinthProject(button.dataset.installMod)));
+  $('[data-remove-mod]').forEach(button => button.addEventListener('click', () => removeInstalledProfileMod(button.dataset.removeMod)));
   $('#refresh-versions')?.addEventListener('click', loadVersions);
   $('#load-versions-empty')?.addEventListener('click', loadVersions);
   $('#version-search')?.addEventListener('input', filterVersions);
