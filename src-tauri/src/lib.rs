@@ -24,7 +24,7 @@ use zip::ZipArchive;
 
 const VERSION_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-const USER_AGENT: &str = "OppaX2/Shadxw/0.6.0 (https://github.com/OppaX2/Shadxw)";
+const USER_AGENT: &str = "OppaX2/Shadxw/0.7.0 (https://github.com/OppaX2/Shadxw)";
 const DOWNLOAD_CONCURRENCY: usize = 8;
 
 fn default_profile_memory_mb() -> u32 { 4096 }
@@ -2054,7 +2054,7 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
     replacements.insert("version_type".into(), version_type);
     replacements.insert("natives_directory".into(), natives_dir.to_string_lossy().to_string());
     replacements.insert("launcher_name".into(), "Shadxw".into());
-    replacements.insert("launcher_version".into(), "0.6.0".into());
+    replacements.insert("launcher_version".into(), "0.7.0".into());
     replacements.insert("classpath".into(), classpath.clone());
     replacements.insert("classpath_separator".into(), ";".into());
     replacements.insert("library_directory".into(), root.join("libraries").to_string_lossy().to_string());
