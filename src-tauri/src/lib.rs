@@ -1432,6 +1432,14 @@ fn extract_native_libraries(metadata: &serde_json::Value, root: &Path, version_i
     Ok(natives_dir)
 }
 
+fn client_jar_version_id<'a>(metadata: &'a serde_json::Value, fallback: &'a str) -> &'a str {
+    metadata.get("jar").and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty()
+            && value.len() <= 80
+            && value.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')))
+        .unwrap_or(fallback)
+}
+
 fn build_classpath(metadata: &serde_json::Value, root: &Path, version_id: &str) -> Result<String, String> {
     let mut entries = Vec::<String>::new();
     if let Some(libraries) = metadata.get("libraries").and_then(|value| value.as_array()) {
@@ -1449,9 +1457,10 @@ fn build_classpath(metadata: &serde_json::Value, root: &Path, version_id: &str) 
             }
         }
     }
-    let client_jar = root.join("versions").join(version_id).join(format!("{version_id}.jar"));
+    let client_version = client_jar_version_id(metadata, version_id);
+    let client_jar = root.join("versions").join(client_version).join(format!("{client_version}.jar"));
     if !client_jar.is_file() {
-        return Err("Minecraft-Client-JAR fehlt. Installiere die Version erneut.".to_string());
+        return Err(format!("Minecraft-Client-JAR für Version {client_version} fehlt. Installiere die Version erneut."));
     }
     entries.push(client_jar.to_string_lossy().to_string());
     if entries.is_empty() { return Err("Der Minecraft-Classpath ist leer.".to_string()); }
@@ -2046,7 +2055,7 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
         .unwrap_or(&version_id).to_string();
     let java_major = metadata.pointer("/javaVersion/majorVersion").and_then(|value| value.as_u64()).unwrap_or(8);
     let java_path = ensure_java_runtime(&app, &root, java_major, &version_id).await?;
-    let natives_dir = extract_native_libraries(&metadata, &root, &version_id)?;
+    let natives_dir = extract_native_libraries(&metadata, &root, &launch_version_name)?;
     let classpath = build_classpath(&metadata, &root, &version_id)?;
     let game_dir = root.join("instances").join(&profile.id);
     fs::create_dir_all(&game_dir)
@@ -2295,6 +2304,24 @@ mod tests {
         assert_eq!(vanilla.pointer("/libraries").and_then(serde_json::Value::as_array).map(Vec::len), Some(2));
         assert_eq!(vanilla.pointer("/arguments/jvm").and_then(serde_json::Value::as_array).map(Vec::len), Some(2));
         assert_eq!(vanilla.pointer("/arguments/game").and_then(serde_json::Value::as_array).map(Vec::len), Some(3));
+    }
+
+    #[test]
+    fn uses_declared_inherited_client_jar() {
+        let metadata = serde_json::json!({"jar": "1.20.1"});
+        assert_eq!(super::client_jar_version_id(&metadata, "1.20.1-forge-47.4.0"), "1.20.1");
+    }
+
+    #[test]
+    fn falls_back_to_selected_version_when_no_jar_is_declared() {
+        let metadata = serde_json::json!({"id": "fabric-loader-0.16.0-1.21"});
+        assert_eq!(super::client_jar_version_id(&metadata, "1.21"), "1.21");
+    }
+
+    #[test]
+    fn rejects_unsafe_inherited_client_jar_names() {
+        let metadata = serde_json::json!({"jar": "../outside"});
+        assert_eq!(super::client_jar_version_id(&metadata, "1.21"), "1.21");
     }
 
     #[test]
