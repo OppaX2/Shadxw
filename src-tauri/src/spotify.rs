@@ -145,7 +145,7 @@ pub fn spotify_begin_login(app: AppHandle, client_id: String) -> Result<(), Stri
                     let count = match stream.read(&mut request) {
                         Ok(count) if count > 0 => count,
                         _ => {
-                            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nUngültige Anfrage.");
+                            let _ = stream.write_all("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nUngültige Anfrage.".as_bytes());
                             continue;
                         }
                     };
@@ -156,27 +156,27 @@ pub fn spotify_begin_login(app: AppHandle, client_id: String) -> Result<(), Stri
                     let callback_url = match Url::parse(&format!("http://127.0.0.1:{port}{target}")) {
                         Ok(url) => url,
                         Err(_) => {
-                            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nUngültige Rückgabe.");
+                            let _ = stream.write_all("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nUngültige Rückgabe.".as_bytes());
                             continue;
                         }
                     };
                     let returned_state = callback_url.query_pairs().find(|(key, _)| key == "state")
                         .map(|(_, value)| value.to_string()).unwrap_or_default();
                     if callback_url.path() != "/callback" || returned_state != state {
-                        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nAnmeldestatus stimmt nicht überein. Du kannst dieses Fenster schließen.");
+                        let _ = stream.write_all("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nAnmeldestatus stimmt nicht überein. Du kannst dieses Fenster schließen.".as_bytes());
                         finish(false, "Spotify-Anmeldung konnte nicht sicher bestätigt werden.");
                         return;
                     }
                     if let Some(error) = callback_url.query_pairs().find(|(key, _)| key == "error")
                         .map(|(_, value)| value.to_string())
                     {
-                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\nSpotify-Anmeldung wurde abgebrochen. Du kannst dieses Fenster schließen.");
+                        let _ = stream.write_all("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\nSpotify-Anmeldung wurde abgebrochen. Du kannst dieses Fenster schließen.".as_bytes());
                         finish(false, &format!("Spotify hat die Anmeldung abgelehnt: {error}"));
                         return;
                     }
                     let code = callback_url.query_pairs().find(|(key, _)| key == "code")
                         .map(|(_, value)| value.to_string());
-                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\nSpotify ist verbunden. Du kannst dieses Browserfenster schließen und zu Shadxw zurückkehren.");
+                    let _ = stream.write_all("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\nSpotify ist verbunden. Du kannst dieses Browserfenster schließen und zu Shadxw zurückkehren.".as_bytes());
                     break code;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(150)),
