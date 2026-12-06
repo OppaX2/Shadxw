@@ -117,7 +117,7 @@ component MetaCell inherits Rectangle {
     background: transparent;
 
     VerticalLayout {
-        padding: 10px 12px 9px 0px;
+        padding-top: 10px; padding-left: 0px; padding-right: 12px; padding-bottom: 9px;
         spacing: 5px;
         Text {
             text: root.eyebrow;
@@ -161,7 +161,7 @@ export component NativeLauncher inherits Window {
             width: 218px;
             background: #030303;
             border-width: 0px;
-            border-right-width: 1px;
+            border-width: 1px;
             border-color: #1a1a1a;
 
             VerticalLayout {
@@ -263,8 +263,7 @@ export component NativeLauncher inherits Window {
                 Rectangle { background: transparent; vertical-stretch: 1; }
                 Rectangle {
                     height: 54px;
-                    margin-left: 3px;
-                    margin-right: 3px;
+                    width: 186px;
                     border-width: 1px;
                     border-color: #242424;
                     border-radius: 4px;
@@ -334,7 +333,7 @@ export component NativeLauncher inherits Window {
                     height: 61px;
                     background: #030303;
                     border-width: 0px;
-                    border-bottom-width: 1px;
+                    border-width: 1px;
                     border-color: #171717;
                     HorizontalLayout {
                         padding-left: 31px;
@@ -386,7 +385,7 @@ export component NativeLauncher inherits Window {
                     horizontal-stretch: 1;
                     background: #030303;
                     VerticalLayout {
-                        padding: 34px 38px 35px;
+                        padding-top: 34px; padding-left: 38px; padding-right: 38px; padding-bottom: 35px;
                         spacing: 25px;
 
                         if root.active-page == "play": VerticalLayout {
@@ -723,7 +722,7 @@ export component NativeLauncher inherits Window {
                                 background: #070707; border-width: 1px; border-color: #202020; border-radius: 4px;
                                 VerticalLayout {
                                     Rectangle {
-                                        height: 37px; background: #0c0c0c; border-width: 0px; border-bottom-width: 1px; border-color: #222222;
+                                        height: 37px; background: #0c0c0c; border-width: 0px; border-width: 1px; border-color: #222222;
                                         HorizontalLayout { padding-left: 15px; spacing: 10px;
                                             Text { horizontal-stretch: 2; text: "VERSION"; color: #666666; font-size: 8px; vertical-alignment: center; }
                                             Text { horizontal-stretch: 1; text: "TYP"; color: #666666; font-size: 8px; vertical-alignment: center; }
