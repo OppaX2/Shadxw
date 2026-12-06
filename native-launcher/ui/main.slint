@@ -165,7 +165,7 @@ export component NativeLauncher inherits Window {
             border-color: #1a1a1a;
 
             VerticalLayout {
-                padding: 22px 13px 15px;
+                padding-top: 22px; padding-left: 13px; padding-right: 13px; padding-bottom: 15px;
                 spacing: 5px;
 
                 HorizontalLayout {
@@ -360,8 +360,7 @@ export component NativeLauncher inherits Window {
                                     color: #777777;
                                     font-size: 8px;
                                     vertical-alignment: center;
-                                    overflow: elide;
-                                }
+                                        }
                             }
                         }
                         NativeButton {
@@ -405,7 +404,6 @@ export component NativeLauncher inherits Window {
                                     Rectangle {
                                         height: 42px;
                                         border-width: 0px;
-                                        border-bottom-width: 1px;
                                         border-color: #1c1c1c;
                                         background: transparent;
                                         HorizontalLayout {
@@ -438,7 +436,7 @@ export component NativeLauncher inherits Window {
                                             horizontal-stretch: 3;
                                             background: transparent;
                                             VerticalLayout {
-                                                padding: 28px 34px 22px;
+                                                padding-top: 28px; padding-left: 34px; padding-right: 34px; padding-bottom: 22px;
                                                 spacing: 10px;
                                                 HorizontalLayout {
                                                     spacing: 9px;
@@ -459,7 +457,6 @@ export component NativeLauncher inherits Window {
                                                 Text { text: "Deine Instanz. Deine Mods. Ein Klick bis ins Spiel."; color: #868686; font-size: 10px; }
                                                 Rectangle {
                                                     height: 1px;
-                                                    margin-top: 6px;
                                                     background: #242424;
                                                 }
                                                 HorizontalLayout {
@@ -520,7 +517,6 @@ export component NativeLauncher inherits Window {
                                             horizontal-stretch: 2;
                                             background: #050505;
                                             border-width: 0px;
-                                            border-left-width: 1px;
                                             border-color: #1a1a1a;
                                             VerticalLayout {
                                                 alignment: center;
@@ -554,8 +550,7 @@ export component NativeLauncher inherits Window {
                                         height: 43px;
                                         background: transparent;
                                         border-width: 0px;
-                                        border-top-width: 1px;
-                                        border-color: #1b1b1b;
+                                            border-color: #1b1b1b;
                                         HorizontalLayout {
                                             padding-left: 20px;
                                             padding-right: 20px;
@@ -599,10 +594,7 @@ export component NativeLauncher inherits Window {
                                             horizontal-stretch: 1;
                                             background: #070707;
                                             border-width: 0px;
-                                            border-top-width: 1px;
-                                            border-bottom-width: 1px;
-                                            border-right-width: 1px;
-                                            border-color: #202020;
+                                                                            border-color: #202020;
                                             VerticalLayout { padding: 15px; spacing: 5px;
                                                 Text { text: "02 / MINECRAFT-VERSION"; color: #626262; font-size: 7px; }
                                                 Text { text: "Neueste Release"; color: #ebebeb; font-size: 12px; font-weight: 700; }
@@ -614,10 +606,7 @@ export component NativeLauncher inherits Window {
                                             horizontal-stretch: 1;
                                             background: #070707;
                                             border-width: 0px;
-                                            border-top-width: 1px;
-                                            border-bottom-width: 1px;
-                                            border-right-width: 1px;
-                                            border-color: #202020;
+                                                                            border-color: #202020;
                                             VerticalLayout { padding: 15px; spacing: 5px;
                                                 Text { text: "03 / ACCOUNT"; color: #626262; font-size: 7px; }
                                                 Text { text: "Kein Konto verbunden"; color: #ebebeb; font-size: 12px; font-weight: 700; }
