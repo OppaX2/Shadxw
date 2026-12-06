@@ -34,6 +34,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    let weak_for_ui_action = ui.as_weak();
+    ui.on_ui_action(move |action_name| {
+        if let Some(ui) = weak_for_ui_action.upgrade() {
+            ui.set_status_text(
+                format!("{action_name} · native Backend-Portierung folgt").into(),
+            );
+        }
+    });
+
     ui.run()?;
     Ok(())
 }
