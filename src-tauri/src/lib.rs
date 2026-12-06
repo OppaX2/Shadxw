@@ -1,13 +1,17 @@
 mod auth;
+mod curseforge;
+mod spotify;
 
 use chrono::Utc;
+use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
 use futures_util::{stream, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
+    sync::mpsc,
     fs,
     io::{self, Cursor, Read},
     path::{Component, Path, PathBuf},
@@ -20,7 +24,7 @@ use zip::ZipArchive;
 
 const VERSION_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-const USER_AGENT: &str = "OppaX2/Shadxw/0.6.0 (https://github.com/OppaX2/Shadxw)";
+const USER_AGENT: &str = "OppaX2/Shadxw/0.7.0 (https://github.com/OppaX2/Shadxw)";
 const DOWNLOAD_CONCURRENCY: usize = 8;
 
 fn default_profile_memory_mb() -> u32 { 4096 }
@@ -55,6 +59,10 @@ struct Settings {
     motion_blur_intensity: u8,
     #[serde(default)]
     microsoft_client_id: String,
+    #[serde(default)]
+    spotify_client_id: String,
+    #[serde(default)]
+    discord_application_id: String,
 }
 
 impl Default for Settings {
@@ -66,6 +74,8 @@ impl Default for Settings {
             motion_blur_quality: "performance".to_string(),
             motion_blur_intensity: 22,
             microsoft_client_id: String::new(),
+            spotify_client_id: String::new(),
+            discord_application_id: String::new(),
         }
     }
 }
@@ -394,6 +404,17 @@ fn save_settings(app: AppHandle, mut settings: Settings) -> Result<AppState, Str
         settings.motion_blur_quality = "performance".to_string();
     }
     settings.motion_blur_intensity = settings.motion_blur_intensity.clamp(5, 55);
+    if !settings.spotify_client_id.is_empty()
+        && (settings.spotify_client_id.len() != 32 || !settings.spotify_client_id.chars().all(|c| c.is_ascii_alphanumeric()))
+    {
+        return Err("Ungültige Spotify-Client-ID.".to_string());
+    }
+    if !settings.discord_application_id.is_empty()
+        && (!(17..=20).contains(&settings.discord_application_id.len())
+            || !settings.discord_application_id.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Err("Die Discord Application ID muss aus 17 bis 20 Ziffern bestehen.".to_string());
+    }
     let mut state = read_state(&app)?;
     state.settings = settings;
     write_state(&app, &state)?;
@@ -899,7 +920,9 @@ fn modrinth_loader_name(loader: &str) -> Result<&'static str, String> {
     match loader {
         "Fabric" => Ok("fabric"),
         "Quilt" => Ok("quilt"),
-        _ => Err("Modrinth-Mods benötigen ein Fabric- oder Quilt-Profil. Wähle zuerst den Modloader im Profil-Editor.".to_string()),
+        "Forge" => Ok("forge"),
+        "NeoForge" => Ok("neoforge"),
+        _ => Err("Modrinth-Mods benötigen ein Fabric-, Quilt-, Forge- oder NeoForge-Profil.".to_string()),
     }
 }
 
@@ -1000,6 +1023,59 @@ fn remove_profile_mod(app: AppHandle, profile_id: String, file_name: String) -> 
     fs::remove_file(&target).map_err(|error| format!("Mod konnte nicht entfernt werden: {error}"))
 }
 
+async fn fetch_modrinth_compatible_version(
+    client: &Client,
+    project_id: &str,
+    version_id: Option<&str>,
+    game_version: &str,
+    loader: &str,
+) -> Result<serde_json::Value, String> {
+    validate_modrinth_project_id(project_id)?;
+    if let Some(version_id) = version_id {
+        if version_id.is_empty() || version_id.len() > 64
+            || !version_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err("Ungültige Modrinth-Versions-ID in einer Abhängigkeit.".to_string());
+        }
+        let response = client.get(format!("https://api.modrinth.com/v2/version/{version_id}"))
+            .send().await
+            .map_err(|error| format!("Modrinth-Version {version_id} konnte nicht geladen werden: {error}"))?;
+        let status = response.status();
+        let body = response.bytes().await.map_err(|error| error.to_string())?;
+        if !status.is_success() {
+            return Err(format!("Modrinth-Version {version_id}: HTTP {status}."));
+        }
+        let version: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|error| format!("Modrinth-Version {version_id} ist ungültig: {error}"))?;
+        let matches_game = version.get("game_versions").and_then(serde_json::Value::as_array)
+            .map(|values| values.iter().any(|value| value.as_str() == Some(game_version)))
+            .unwrap_or(false);
+        let matches_loader = version.get("loaders").and_then(serde_json::Value::as_array)
+            .map(|values| values.iter().any(|value| value.as_str() == Some(loader)))
+            .unwrap_or(false);
+        if !matches_game || !matches_loader {
+            return Err(format!("Die festgelegte Modrinth-Abhängigkeit passt nicht zu Minecraft {game_version} und {loader}."));
+        }
+        return Ok(version);
+    }
+
+    let game_versions = serde_json::json!([game_version]).to_string();
+    let loaders = serde_json::json!([loader]).to_string();
+    let response = client.get(format!("https://api.modrinth.com/v2/project/{project_id}/version"))
+        .query(&[("game_versions", game_versions.as_str()), ("loaders", loaders.as_str())])
+        .send().await
+        .map_err(|error| format!("Modrinth-Abhängigkeit {project_id} konnte nicht geladen werden: {error}"))?;
+    let status = response.status();
+    let body = response.bytes().await.map_err(|error| error.to_string())?;
+    if !status.is_success() {
+        return Err(format!("Modrinth-Abhängigkeit {project_id}: HTTP {status}."));
+    }
+    let versions: Vec<serde_json::Value> = serde_json::from_slice(&body)
+        .map_err(|error| format!("Modrinth-Abhängigkeit {project_id} lieferte ungültige Versionsdaten: {error}"))?;
+    versions.into_iter().next()
+        .ok_or_else(|| format!("Für erforderliche Modrinth-Abhängigkeit {project_id} gibt es keine passende Version."))
+}
+
 #[tauri::command]
 async fn install_modrinth_project(app: AppHandle, profile_id: String, project_id: String) -> Result<ModInstallResult, String> {
     validate_modrinth_project_id(&project_id)?;
@@ -1022,78 +1098,149 @@ async fn install_modrinth_project(app: AppHandle, profile_id: String, project_id
     } else {
         profile.version.clone()
     };
-    let game_versions = serde_json::json!([game_version]).to_string();
-    let loaders = serde_json::json!([loader]).to_string();
-    let client = http_client()?;
-    let versions_response = client.get(format!("https://api.modrinth.com/v2/project/{project_id}/version"))
-        .query(&[("game_versions", game_versions.as_str()), ("loaders", loaders.as_str())])
-        .send().await
-        .map_err(|error| format!("Modrinth-Versionen konnten nicht geladen werden: {error}"))?;
-    let status = versions_response.status();
-    let version_bytes = versions_response.bytes().await.map_err(|error| error.to_string())?;
-    if !status.is_success() {
-        let detail = String::from_utf8_lossy(&version_bytes);
-        return Err(format!("Modrinth-Versionen: HTTP {status}: {}", detail.chars().take(200).collect::<String>()));
-    }
-    let version_list: Vec<serde_json::Value> = serde_json::from_slice(&version_bytes)
-        .map_err(|error| format!("Modrinth-Versionen sind ungültig: {error}"))?;
-    let version = version_list.first().ok_or_else(|| "Für diese Minecraft-Version und diesen Modloader wurde keine passende Mod-Version gefunden.".to_string())?;
-    let files = version.get("files").and_then(|value| value.as_array())
-        .ok_or_else(|| "Modrinth-Version enthält keine Dateien.".to_string())?;
-    let selected_file = files.iter()
-        .find(|file| file.get("primary").and_then(|value| value.as_bool()) == Some(true)
-            && file.get("filename").and_then(|value| value.as_str()).map(|name| name.to_ascii_lowercase().ends_with(".jar")) == Some(true))
-        .or_else(|| files.iter().find(|file|
-            file.get("filename").and_then(|value| value.as_str()).map(|name| name.to_ascii_lowercase().ends_with(".jar")) == Some(true)))
-        .ok_or_else(|| "Diese Mod-Version stellt keine installierbare JAR-Datei bereit.".to_string())?;
-
-    let file_name = selected_file.get("filename").and_then(|value| value.as_str())
-        .ok_or_else(|| "Modrinth-Dateiname fehlt.".to_string())?;
-    if file_name.len() > 180 || file_name.contains('/') || file_name.contains('\\')
-        || Path::new(file_name).file_name().and_then(|value| value.to_str()) != Some(file_name)
-    {
-        return Err("Modrinth lieferte einen ungültigen Dateinamen.".to_string());
-    }
-    let download_url = selected_file.get("url").and_then(|value| value.as_str())
-        .ok_or_else(|| "Modrinth-Downloadadresse fehlt.".to_string())?;
-    let parsed_url = reqwest::Url::parse(download_url)
-        .map_err(|_| "Modrinth-Downloadadresse ist ungültig.".to_string())?;
-    if parsed_url.scheme() != "https" || parsed_url.host_str() != Some("cdn.modrinth.com") || parsed_url.port().is_some() {
-        return Err("Modrinth-Download wurde wegen einer nicht erlaubten Download-Domain blockiert.".to_string());
-    }
-    let sha1 = selected_file.pointer("/hashes/sha1").and_then(|value| value.as_str())
-        .ok_or_else(|| "Modrinth-Datei enthält keinen SHA-1-Prüfwert.".to_string())?;
-    let size = selected_file.get("size").and_then(|value| value.as_u64())
-        .ok_or_else(|| "Modrinth-Dateigröße fehlt.".to_string())?;
-    if size == 0 || size > 200 * 1024 * 1024 {
-        return Err("Die Mod-Datei ist leer oder überschreitet das 200-MB-Limit.".to_string());
-    }
     let mods_dir = root.join("instances").join(&profile.id).join("mods");
-    fs::create_dir_all(&mods_dir).map_err(|error| format!("Mod-Ordner konnte nicht erstellt werden: {error}"))?;
-    let target = mods_dir.join(file_name);
-    if target.exists() {
-        return Err("Diese Mod-Datei ist bereits installiert.".to_string());
+    fs::create_dir_all(&mods_dir)
+        .map_err(|error| format!("Mod-Ordner konnte nicht erstellt werden: {error}"))?;
+    let staging_dir = mods_dir.join(format!(".shadxw-modrinth-{}", Uuid::new_v4()));
+    fs::create_dir_all(&staging_dir)
+        .map_err(|error| format!("Temporärer Mod-Ordner konnte nicht erstellt werden: {error}"))?;
+
+    let client = http_client()?;
+    let mut queue = VecDeque::<(String, Option<String>)>::new();
+    queue.push_back((project_id.clone(), None));
+    let mut seen = HashSet::<String>::new();
+    let mut staged = Vec::<(String, PathBuf, u64)>::new();
+    let mut required_dependencies = Vec::<String>::new();
+    let mut root_file: Option<(String, u64)> = None;
+
+    let install_result = async {
+        while let Some((current_project_id, fixed_version_id)) = queue.pop_front() {
+            let visit_key = fixed_version_id.as_ref()
+                .map(|id| format!("version:{id}"))
+                .unwrap_or_else(|| format!("project:{current_project_id}"));
+            if !seen.insert(visit_key) {
+                continue;
+            }
+            if seen.len() > 32 {
+                return Err("Der Mod-Abhängigkeitsbaum überschreitet das Limit von 32 Projekten.".to_string());
+            }
+
+            let version = fetch_modrinth_compatible_version(
+                &client,
+                &current_project_id,
+                fixed_version_id.as_deref(),
+                &game_version,
+                loader,
+            ).await?;
+
+            let dependencies = version.get("dependencies").and_then(|value| value.as_array())
+                .cloned().unwrap_or_default();
+            for dependency in dependencies {
+                if dependency.get("dependency_type").and_then(|value| value.as_str()) != Some("required") {
+                    continue;
+                }
+                let dependency_project = dependency.get("project_id").and_then(|value| value.as_str()).map(str::to_string);
+                let dependency_version = dependency.get("version_id").and_then(|value| value.as_str()).map(str::to_string);
+                if let Some(project_id) = dependency_project {
+                    validate_modrinth_project_id(&project_id)?;
+                    required_dependencies.push(project_id.clone());
+                    queue.push_back((project_id, dependency_version));
+                } else if let Some(version_id) = dependency_version {
+                    queue.push_back((format!("version-{version_id}"), Some(version_id)));
+                }
+            }
+
+            let files = version.get("files").and_then(|value| value.as_array())
+                .ok_or_else(|| format!("Modrinth-Version für {current_project_id} enthält keine Dateien."))?;
+            let selected_file = files.iter()
+                .find(|file| file.get("primary").and_then(|value| value.as_bool()) == Some(true)
+                    && file.get("filename").and_then(|value| value.as_str()).map(|name| name.to_ascii_lowercase().ends_with(".jar")) == Some(true))
+                .or_else(|| files.iter().find(|file|
+                    file.get("filename").and_then(|value| value.as_str()).map(|name| name.to_ascii_lowercase().ends_with(".jar")) == Some(true)))
+                .ok_or_else(|| format!("Modrinth-Version für {current_project_id} stellt keine installierbare JAR-Datei bereit."))?;
+
+            let file_name = selected_file.get("filename").and_then(|value| value.as_str())
+                .ok_or_else(|| "Modrinth-Dateiname fehlt.".to_string())?.to_string();
+            if file_name.len() > 180 || file_name.contains('/') || file_name.contains('\\')
+                || Path::new(&file_name).file_name().and_then(|value| value.to_str()) != Some(file_name.as_str())
+            {
+                return Err("Modrinth lieferte einen ungültigen Dateinamen.".to_string());
+            }
+            let download_url = selected_file.get("url").and_then(|value| value.as_str())
+                .ok_or_else(|| "Modrinth-Downloadadresse fehlt.".to_string())?;
+            let parsed_url = reqwest::Url::parse(download_url)
+                .map_err(|_| "Modrinth-Downloadadresse ist ungültig.".to_string())?;
+            if parsed_url.scheme() != "https" || parsed_url.host_str() != Some("cdn.modrinth.com") || parsed_url.port().is_some() {
+                return Err("Modrinth-Download wurde wegen einer nicht erlaubten Download-Domain blockiert.".to_string());
+            }
+            let sha1 = selected_file.pointer("/hashes/sha1").and_then(|value| value.as_str())
+                .ok_or_else(|| "Modrinth-Datei enthält keinen SHA-1-Prüfwert.".to_string())?.to_string();
+            let size = selected_file.get("size").and_then(|value| value.as_u64())
+                .ok_or_else(|| "Modrinth-Dateigröße fehlt.".to_string())?;
+            if size == 0 || size > 200 * 1024 * 1024 {
+                return Err("Eine Mod-Datei ist leer oder überschreitet das 200-MB-Limit.".to_string());
+            }
+
+            let target = mods_dir.join(&file_name);
+            let staged_path = staging_dir.join(&file_name);
+            let job = DownloadJob {
+                url: download_url.to_string(),
+                target: staged_path.clone(),
+                sha1: Some(sha1.clone()),
+                size: Some(size),
+            };
+            if target.exists() {
+                let existing_job = DownloadJob {
+                    url: download_url.to_string(),
+                    target: target.clone(),
+                    sha1: Some(sha1),
+                    size: Some(size),
+                };
+                if !path_is_cached(&existing_job) {
+                    return Err(format!("Eine andere Datei namens {file_name} ist bereits installiert. Sie wurde nicht überschrieben."));
+                }
+            } else if !staged.iter().any(|(name, _, _)| name == &file_name) {
+                download_job(&client, &job).await?;
+                staged.push((file_name.clone(), staged_path, size));
+            }
+
+            if current_project_id == project_id {
+                root_file = Some((file_name, size));
+            }
+        }
+
+        let mut committed = Vec::<PathBuf>::new();
+        for (file_name, staged_path, _) in &staged {
+            let target = mods_dir.join(file_name);
+            if target.exists() {
+                continue;
+            }
+            if let Err(error) = fs::rename(staged_path, &target) {
+                for committed_path in &committed {
+                    let _ = fs::remove_file(committed_path);
+                }
+                return Err(format!("Mod-Datei {file_name} konnte nicht übernommen werden: {error}"));
+            }
+            committed.push(target);
+        }
+        Ok(())
+    }.await;
+
+    let _ = fs::remove_dir_all(&staging_dir);
+    if let Err(error) = install_result {
+        return Err(error);
     }
-    let job = DownloadJob {
-        url: download_url.to_string(),
-        target,
-        sha1: Some(sha1.to_string()),
-        size: Some(size),
-    };
-    let bytes_downloaded = download_job(&client, &job).await?;
-    let required_dependencies = version.get("dependencies").and_then(|value| value.as_array())
-        .map(|dependencies| dependencies.iter()
-            .filter(|dependency| dependency.get("dependency_type").and_then(|value| value.as_str()) == Some("required"))
-            .filter_map(|dependency| dependency.get("project_id").and_then(|value| value.as_str()).map(str::to_string))
-            .collect::<Vec<_>>())
-        .unwrap_or_default();
+
+    let (file_name, size_bytes) = root_file
+        .ok_or_else(|| "Die ausgewählte Mod wurde nicht in den Abhängigkeiten gefunden.".to_string())?;
+    required_dependencies.sort();
+    required_dependencies.dedup();
     Ok(ModInstallResult {
-        file_name: file_name.to_string(),
-        size_bytes: if bytes_downloaded == 0 { size } else { bytes_downloaded },
+        file_name,
+        size_bytes,
         required_dependencies,
     })
 }
-
 
 fn rotate_minecraft_log_if_needed(path: &Path) -> Result<(), String> {
     let Ok(metadata) = fs::metadata(path) else { return Ok(()); };
@@ -1285,6 +1432,14 @@ fn extract_native_libraries(metadata: &serde_json::Value, root: &Path, version_i
     Ok(natives_dir)
 }
 
+fn client_jar_version_id<'a>(metadata: &'a serde_json::Value, fallback: &'a str) -> &'a str {
+    metadata.get("jar").and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty()
+            && value.len() <= 80
+            && value.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')))
+        .unwrap_or(fallback)
+}
+
 fn build_classpath(metadata: &serde_json::Value, root: &Path, version_id: &str) -> Result<String, String> {
     let mut entries = Vec::<String>::new();
     if let Some(libraries) = metadata.get("libraries").and_then(|value| value.as_array()) {
@@ -1302,9 +1457,10 @@ fn build_classpath(metadata: &serde_json::Value, root: &Path, version_id: &str) 
             }
         }
     }
-    let client_jar = root.join("versions").join(version_id).join(format!("{version_id}.jar"));
+    let client_version = client_jar_version_id(metadata, version_id);
+    let client_jar = root.join("versions").join(client_version).join(format!("{client_version}.jar"));
     if !client_jar.is_file() {
-        return Err("Minecraft-Client-JAR fehlt. Installiere die Version erneut.".to_string());
+        return Err(format!("Minecraft-Client-JAR für Version {client_version} fehlt. Installiere die Version erneut."));
     }
     entries.push(client_jar.to_string_lossy().to_string());
     if entries.is_empty() { return Err("Der Minecraft-Classpath ist leer.".to_string()); }
@@ -1357,6 +1513,286 @@ fn encode_path_segment(value: &str) -> String {
     encoded
 }
 
+fn compare_installer_versions(left: &str, right: &str) -> std::cmp::Ordering {
+    let left_parts: Vec<&str> = left.split(|character| character == '.' || character == '-').collect();
+    let right_parts: Vec<&str> = right.split(|character| character == '.' || character == '-').collect();
+    for index in 0..left_parts.len().max(right_parts.len()) {
+        let left_part = left_parts.get(index).copied().unwrap_or("0");
+        let right_part = right_parts.get(index).copied().unwrap_or("0");
+        let left_number = left_part.chars().take_while(|character| character.is_ascii_digit())
+            .collect::<String>().parse::<u64>().unwrap_or(0);
+        let right_number = right_part.chars().take_while(|character| character.is_ascii_digit())
+            .collect::<String>().parse::<u64>().unwrap_or(0);
+        match left_number.cmp(&right_number) {
+            std::cmp::Ordering::Equal => {}
+            ordering => return ordering,
+        }
+    }
+    let left_stable = !left.contains("beta") && !left.contains("alpha") && !left.contains("rc");
+    let right_stable = !right.contains("beta") && !right.contains("alpha") && !right.contains("rc");
+    left_stable.cmp(&right_stable)
+}
+
+fn parse_maven_versions(xml: &[u8]) -> Vec<String> {
+    let Ok(xml) = std::str::from_utf8(xml) else { return Vec::new(); };
+    xml.split("<version>").skip(1)
+        .filter_map(|part| part.split("</version>").next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 80
+            && value.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '+')))
+        .map(str::to_string)
+        .collect()
+}
+
+async fn resolve_official_installer(
+    client: &Client,
+    loader: &str,
+    minecraft_version: &str,
+) -> Result<(String, String, String), String> {
+    match loader {
+        "Forge" => {
+            if let Some(minor) = minecraft_version.strip_prefix("1.")
+                .and_then(|value| value.split('.').next())
+                .and_then(|value| value.parse::<u64>().ok())
+            {
+                if minor < 13 {
+                    return Err("Diese alte Forge-Version besitzt keinen unterstützten Headless-Client-Installer. Forge 1.13 und neuer werden über den offiziellen Installer vorbereitet.".to_string());
+                }
+            }
+            let promotions_bytes = get_bytes(client, "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json").await?;
+            let promotions: serde_json::Value = serde_json::from_slice(&promotions_bytes)
+                .map_err(|error| format!("Forge-Promotionsdaten sind ungültig: {error}"))?;
+            let promos = promotions.get("promos")
+                .ok_or_else(|| "Forge-Promotionsdaten enthalten keine Versionsliste.".to_string())?;
+            let recommended_key = format!("{minecraft_version}-recommended");
+            let latest_key = format!("{minecraft_version}-latest");
+            let forge_version = promos.get(recommended_key.as_str()).and_then(serde_json::Value::as_str)
+                .or_else(|| promos.get(latest_key.as_str()).and_then(serde_json::Value::as_str))
+                .map(str::to_string);
+
+            let forge_version = match forge_version {
+                Some(version) => version,
+                None => {
+                    let metadata = get_bytes(client, "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml").await
+                        .map_err(|error| format!("Keine Forge-Promotion für Minecraft {minecraft_version} und Maven-Metadaten nicht verfügbar: {error}"))?;
+                    let prefix = format!("{minecraft_version}-");
+                    let mut matching: Vec<String> = parse_maven_versions(&metadata).into_iter()
+                        .filter_map(|value| value.strip_prefix(&prefix).map(str::to_string))
+                        .collect();
+                    matching.sort_by(|left, right| compare_installer_versions(left, right));
+                    matching.pop().ok_or_else(|| format!("Forge bietet keine Installer-Version für Minecraft {minecraft_version} an."))?
+                }
+            };
+            let installer_id = format!("{minecraft_version}-{forge_version}");
+            let base = format!("https://maven.minecraftforge.net/net/minecraftforge/forge/{installer_id}/forge-{installer_id}-installer.jar");
+            let hash = format!("{base}.sha1");
+            Ok((installer_id, base, hash))
+        }
+        "NeoForge" => {
+            let metadata = get_bytes(client, "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml").await
+                .map_err(|error| format!("NeoForge-Maven-Metadaten konnten nicht geladen werden: {error}"))?;
+            let version_prefix = minecraft_version.strip_prefix("1.")
+                .unwrap_or(minecraft_version);
+            let mut matching: Vec<String> = parse_maven_versions(&metadata).into_iter()
+                .filter(|value| value == version_prefix || value.starts_with(&format!("{version_prefix}.")))
+                .collect();
+            matching.sort_by(|left, right| compare_installer_versions(left, right));
+            let installer_version = matching.pop()
+                .ok_or_else(|| format!("NeoForge bietet keine Installer-Version für Minecraft {minecraft_version} an."))?;
+            let base = format!("https://maven.neoforged.net/releases/net/neoforged/neoforge/{installer_version}/neoforge-{installer_version}-installer.jar");
+            let hash = format!("{base}.sha1");
+            Ok((installer_version, base, hash))
+        }
+        _ => Err(format!("Kein offizieller Installer für {loader} verfügbar.")),
+    }
+}
+
+fn find_installed_installer_profile(
+    root: &Path,
+    minecraft_version: &str,
+    loader: &str,
+) -> Result<serde_json::Value, String> {
+    let versions_dir = root.join("versions");
+    let loader_lower = loader.to_ascii_lowercase();
+    let mut candidates = Vec::<(std::time::SystemTime, serde_json::Value)>::new();
+    for entry in fs::read_dir(&versions_dir)
+        .map_err(|error| format!("Installierte Minecraft-Versionen konnten nicht gelesen werden: {error}"))?
+    {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if !entry.file_type().map_err(|error| error.to_string())?.is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().to_string();
+        let lower = id.to_ascii_lowercase();
+        if !id.starts_with(minecraft_version) || !lower.contains(&loader_lower) {
+            continue;
+        }
+        let metadata_path = entry.path().join(format!("{id}.json"));
+        let Ok(raw) = fs::read(&metadata_path) else { continue; };
+        let Ok(metadata) = serde_json::from_slice::<serde_json::Value>(&raw) else { continue; };
+        if metadata.get("mainClass").and_then(serde_json::Value::as_str).is_none() {
+            continue;
+        }
+        if metadata.get("inheritsFrom").and_then(serde_json::Value::as_str)
+            .map(|parent| parent != minecraft_version).unwrap_or(false)
+        {
+            continue;
+        }
+        let modified = fs::metadata(&metadata_path).and_then(|metadata| metadata.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        candidates.push((modified, metadata));
+    }
+    candidates.sort_by(|left, right| left.0.cmp(&right.0));
+    candidates.pop().map(|(_, metadata)| metadata)
+        .ok_or_else(|| format!("{loader}-Installer hat kein passendes Startprofil für Minecraft {minecraft_version} erzeugt."))
+}
+
+async fn prepare_installer_modloader_profile(
+    app: &AppHandle,
+    root: &Path,
+    profile_id: &str,
+    loader: &str,
+    minecraft_version: &str,
+) -> Result<serde_json::Value, String> {
+    let client = http_client()?;
+    let profile_dir = root.join("instances").join(profile_id).join(".shadxw").join("loaders");
+    fs::create_dir_all(&profile_dir)
+        .map_err(|error| format!("Modloader-Profilordner konnte nicht erstellt werden: {error}"))?;
+    let safe_loader = loader.to_ascii_lowercase();
+    let metadata_path = profile_dir.join(format!("{safe_loader}-{minecraft_version}.json"));
+    if metadata_path.is_file() {
+        if let Ok(raw) = fs::read(&metadata_path) {
+            if let Ok(metadata) = serde_json::from_slice::<serde_json::Value>(&raw) {
+                if metadata.get("mainClass").and_then(serde_json::Value::as_str).is_some() {
+                    return Ok(metadata);
+                }
+            }
+        }
+    }
+
+    let vanilla_metadata_path = root.join("versions").join(minecraft_version).join(format!("{minecraft_version}.json"));
+    let vanilla_bytes = fs::read(&vanilla_metadata_path)
+        .map_err(|error| format!("Vanilla-Metadaten für den {loader}-Installer fehlen: {error}"))?;
+    let vanilla_metadata: serde_json::Value = serde_json::from_slice(&vanilla_bytes)
+        .map_err(|error| format!("Vanilla-Metadaten für den {loader}-Installer sind ungültig: {error}"))?;
+    let java_major = vanilla_metadata.pointer("/javaVersion/majorVersion")
+        .and_then(serde_json::Value::as_u64).unwrap_or(8);
+    let java_path = ensure_java_runtime(app, root, java_major, minecraft_version).await?;
+
+    emit_progress(app, InstallProgress {
+        version_id: minecraft_version.to_string(),
+        stage: "modloader-installer".to_string(),
+        message: format!("{loader}-Client-Installer wird vorbereitet …"),
+        current_file: String::new(),
+        completed_files: 0,
+        total_files: 1,
+        bytes_downloaded: 0,
+        total_bytes: 0,
+        percent: 5,
+    });
+
+    let (installer_version, installer_url, hash_url) =
+        resolve_official_installer(&client, loader, minecraft_version).await?;
+    let installer_bytes = get_bytes(&client, &installer_url).await
+        .map_err(|error| format!("{loader}-Installer konnte nicht geladen werden: {error}"))?;
+    let hash_bytes = get_bytes(&client, &hash_url).await
+        .map_err(|error| format!("{loader}-Installer-Prüfsumme konnte nicht geladen werden: {error}"))?;
+    let expected_hash = std::str::from_utf8(&hash_bytes).ok()
+        .and_then(|value| value.split_whitespace().next())
+        .filter(|value| value.len() == 40 && value.chars().all(|character| character.is_ascii_hexdigit()))
+        .ok_or_else(|| format!("{loader}-Installer hat keine gültige SHA-1-Prüfsumme geliefert."))?;
+    verify_sha1(&installer_bytes, Some(expected_hash), &format!("{loader}-Installer {installer_version}"))?;
+
+    let installers_dir = root.join("installers");
+    fs::create_dir_all(&installers_dir)
+        .map_err(|error| format!("Installer-Ordner konnte nicht erstellt werden: {error}"))?;
+    let installer_path = installers_dir.join(format!("{safe_loader}-{installer_version}-installer.jar"));
+    fs::write(&installer_path, &installer_bytes)
+        .map_err(|error| format!("{loader}-Installer konnte nicht gespeichert werden: {error}"))?;
+
+    // Forge's official client installer requires a launcher profile file in its target root.
+    // Shadxw owns an isolated game root, so create a minimal temporary one only when needed.
+    let launcher_profiles_path = root.join("launcher_profiles.json");
+    let store_profiles_path = root.join("launcher_profiles_microsoft_store.json");
+    let created_temporary_profiles = if !launcher_profiles_path.exists() && !store_profiles_path.exists() {
+        fs::write(&launcher_profiles_path, br#"{"profiles":{},"settings":{}}"#)
+            .map_err(|error| format!("Temporäres Minecraft-Launcher-Profil konnte nicht angelegt werden: {error}"))?;
+        true
+    } else {
+        false
+    };
+
+    let install_target = root.to_path_buf();
+    let installer_path_for_thread = installer_path.clone();
+    let java_path_for_thread = java_path.parent()
+        .map(|directory| directory.join("java.exe"))
+        .filter(|candidate| candidate.is_file())
+        .unwrap_or_else(|| java_path.clone());
+    let loader_arg = if loader == "NeoForge" { "--install-client".to_string() } else { "--installClient".to_string() };
+    let output_result = tauri::async_runtime::spawn_blocking(move || {
+        Command::new(java_path_for_thread)
+            .arg("-Djava.awt.headless=true")
+            .arg("-jar")
+            .arg(installer_path_for_thread)
+            .arg(loader_arg)
+            .arg(install_target)
+            .output()
+    }).await;
+
+    // Remove only the temporary profile created by Shadxw; never touch a user's existing profile file.
+    if created_temporary_profiles {
+        let _ = fs::remove_file(&launcher_profiles_path);
+    }
+    let output = output_result
+        .map_err(|error| format!("{loader}-Installer-Thread ist fehlgeschlagen: {error}"))?
+        .map_err(|error| format!("{loader}-Installer konnte nicht gestartet werden: {error}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
+        return Err(format!("{loader}-Client-Installation fehlgeschlagen (Exit {}). {}",
+            output.status.code().map(|code| code.to_string()).unwrap_or_else(|| "unbekannt".to_string()),
+            detail.chars().take(1200).collect::<String>()));
+    }
+
+    emit_progress(app, InstallProgress {
+        version_id: minecraft_version.to_string(),
+        stage: "modloader-installer".to_string(),
+        message: format!("{loader}-Dateien werden geprüft …"),
+        current_file: installer_version,
+        completed_files: 1,
+        total_files: 1,
+        bytes_downloaded: installer_bytes.len() as u64,
+        total_bytes: installer_bytes.len() as u64,
+        percent: 90,
+    });
+
+    let loader_profile = find_installed_installer_profile(root, minecraft_version, loader)?;
+    let metadata_bytes = serde_json::to_vec_pretty(&loader_profile).map_err(|error| error.to_string())?;
+    let temporary_path = metadata_path.with_extension("json.tmp");
+    fs::write(&temporary_path, metadata_bytes)
+        .map_err(|error| format!("{loader}-Startprofil konnte nicht gespeichert werden: {error}"))?;
+    if metadata_path.exists() {
+        fs::remove_file(&metadata_path).map_err(|error| error.to_string())?;
+    }
+    fs::rename(&temporary_path, &metadata_path)
+        .map_err(|error| format!("{loader}-Startprofil konnte nicht finalisiert werden: {error}"))?;
+
+    emit_progress(app, InstallProgress {
+        version_id: minecraft_version.to_string(),
+        stage: "modloader-complete".to_string(),
+        message: format!("{loader} ist für Minecraft {minecraft_version} bereit."),
+        current_file: String::new(),
+        completed_files: 1,
+        total_files: 1,
+        bytes_downloaded: installer_bytes.len() as u64,
+        total_bytes: installer_bytes.len() as u64,
+        percent: 100,
+    });
+    Ok(loader_profile)
+}
+
 async fn fetch_modloader_profile(
     client: &Client,
     loader: &str,
@@ -1366,8 +1802,7 @@ async fn fetch_modloader_profile(
         "Fabric" => ("https://meta.fabricmc.net", "v2"),
         "Quilt" => ("https://meta.quiltmc.org", "v3"),
         "Vanilla" => return Err("Vanilla benötigt kein Modloader-Profil.".to_string()),
-        "Forge" => return Err("Forge-Startprofile benötigen noch die Forge-Installer-Processor-Integration. Fabric und Quilt werden bereits direkt unterstützt.".to_string()),
-        "NeoForge" => return Err("NeoForge-Startprofile benötigen noch die NeoForge-Installer-Processor-Integration. Fabric und Quilt werden bereits direkt unterstützt.".to_string()),
+        "Forge" | "NeoForge" => return Err(format!("{loader} wird über den offiziellen Client-Installer eingerichtet.")),
         _ => return Err(format!("Unbekannter Modloader: {loader}")),
     };
 
@@ -1414,6 +1849,10 @@ async fn prepare_modloader_profile(
     loader: &str,
     minecraft_version: &str,
 ) -> Result<serde_json::Value, String> {
+    if loader == "Forge" || loader == "NeoForge" {
+        return prepare_installer_modloader_profile(app, root, profile_id, loader, minecraft_version).await;
+    }
+
     let client = http_client()?;
     let loader_profile = fetch_modloader_profile(&client, loader, minecraft_version).await?;
     let loader_id = loader_profile.get("id").and_then(serde_json::Value::as_str)
@@ -1480,6 +1919,29 @@ async fn prepare_modloader_profile(
     Ok(loader_profile)
 }
 
+fn run_discord_activity(
+    application_id: &str,
+    profile_name: &str,
+    version: &str,
+    stop: mpsc::Receiver<()>,
+) {
+    if application_id.is_empty() {
+        return;
+    }
+    let mut client = DiscordIpcClient::new(application_id);
+    if client.connect().is_err() {
+        return;
+    }
+    let payload = activity::Activity::new()
+        .details(format!("Minecraft Java {version}"))
+        .state(format!("Profil: {profile_name}"));
+    let _ = client.set_activity(payload);
+    // Keep the IPC connection alive for the lifetime of the Minecraft process.
+    let _ = stop.recv();
+    let _ = client.clear_activity();
+    let _ = client.close();
+}
+
 fn merge_modloader_metadata(
     vanilla_metadata: &mut serde_json::Value,
     loader_profile: &serde_json::Value,
@@ -1508,6 +1970,13 @@ fn merge_modloader_metadata(
                 vanilla_libraries.push(library.clone());
             }
         }
+    }
+
+    if let Some(legacy_arguments) = loader_profile.get("minecraftArguments").and_then(serde_json::Value::as_str) {
+        if let Some(arguments) = vanilla_object.get_mut("arguments").and_then(serde_json::Value::as_object_mut) {
+            arguments.remove("game");
+        }
+        vanilla_object.insert("minecraftArguments".to_string(), serde_json::Value::String(legacy_arguments.to_string()));
     }
 
     if let Some(loader_arguments) = loader_profile.get("arguments").and_then(serde_json::Value::as_object) {
@@ -1573,20 +2042,20 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
         .map_err(|error| format!("Minecraft-Metadaten sind ungültig: {error}"))?;
 
     let session = auth::get_fresh_minecraft_session().await?;
-    if profile.loader == "Fabric" || profile.loader == "Quilt" {
+    if matches!(profile.loader.as_str(), "Fabric" | "Quilt" | "Forge" | "NeoForge") {
         let loader_profile = prepare_modloader_profile(
             &app, &root, &profile.id, &profile.loader, &version_id
         ).await?;
         merge_modloader_metadata(&mut metadata, &loader_profile)?;
     } else if profile.loader != "Vanilla" {
-        return Err(format!("{} wird noch nicht direkt gestartet. Bereits unterstützt werden Vanilla, Fabric und Quilt. Forge/NeoForge folgen mit ihren offiziellen Installer-Prozessoren.", profile.loader));
+        return Err(format!("Unbekannter Modloader: {}", profile.loader));
     }
 
     let launch_version_name = metadata.get("id").and_then(serde_json::Value::as_str)
         .unwrap_or(&version_id).to_string();
     let java_major = metadata.pointer("/javaVersion/majorVersion").and_then(|value| value.as_u64()).unwrap_or(8);
     let java_path = ensure_java_runtime(&app, &root, java_major, &version_id).await?;
-    let natives_dir = extract_native_libraries(&metadata, &root, &version_id)?;
+    let natives_dir = extract_native_libraries(&metadata, &root, &launch_version_name)?;
     let classpath = build_classpath(&metadata, &root, &version_id)?;
     let game_dir = root.join("instances").join(&profile.id);
     fs::create_dir_all(&game_dir)
@@ -1613,7 +2082,7 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
     replacements.insert("version_type".into(), version_type);
     replacements.insert("natives_directory".into(), natives_dir.to_string_lossy().to_string());
     replacements.insert("launcher_name".into(), "Shadxw".into());
-    replacements.insert("launcher_version".into(), "0.6.0".into());
+    replacements.insert("launcher_version".into(), "0.7.0".into());
     replacements.insert("classpath".into(), classpath.clone());
     replacements.insert("classpath_separator".into(), ";".into());
     replacements.insert("library_directory".into(), root.join("libraries").to_string_lossy().to_string());
@@ -1697,6 +2166,17 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
     let process_id = child.id();
     let app_for_exit = app.clone();
     let log_path_for_exit = log_path.to_string_lossy().to_string();
+    let discord_application_id = state.settings.discord_application_id.clone();
+    let discord_stop_sender = if discord_application_id.is_empty() {
+        None
+    } else {
+        let (stop_sender, stop_receiver) = mpsc::channel();
+        let discord_id = discord_application_id.clone();
+        let profile_name = profile.name.clone();
+        let version_name = version_id.clone();
+        std::thread::spawn(move || run_discord_activity(&discord_id, &profile_name, &version_name, stop_receiver));
+        Some(stop_sender)
+    };
     std::thread::spawn(move || {
         let event = match child.wait() {
             Ok(status) => MinecraftProcessExit {
@@ -1713,6 +2193,9 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
             },
         };
         let _ = app_for_exit.emit("minecraft-process-exited", event);
+        if let Some(stop_sender) = discord_stop_sender {
+            let _ = stop_sender.send(());
+        }
     });
 
     Ok(LaunchResult {
@@ -1737,6 +2220,15 @@ pub fn run() {
             get_installed_minecraft_versions,
             install_minecraft_version,
             search_modrinth_projects,
+            curseforge::curseforge_has_api_key,
+            curseforge::curseforge_set_api_key,
+            curseforge::curseforge_clear_api_key,
+            curseforge::search_curseforge_mods,
+            curseforge::install_curseforge_mod,
+            spotify::spotify_is_connected,
+            spotify::spotify_begin_login,
+            spotify::spotify_disconnect,
+            spotify::spotify_current_track,
             list_profile_mods,
             remove_profile_mod,
             install_modrinth_project,
@@ -1812,6 +2304,24 @@ mod tests {
         assert_eq!(vanilla.pointer("/libraries").and_then(serde_json::Value::as_array).map(Vec::len), Some(2));
         assert_eq!(vanilla.pointer("/arguments/jvm").and_then(serde_json::Value::as_array).map(Vec::len), Some(2));
         assert_eq!(vanilla.pointer("/arguments/game").and_then(serde_json::Value::as_array).map(Vec::len), Some(3));
+    }
+
+    #[test]
+    fn uses_declared_inherited_client_jar() {
+        let metadata = serde_json::json!({"jar": "1.20.1"});
+        assert_eq!(super::client_jar_version_id(&metadata, "1.20.1-forge-47.4.0"), "1.20.1");
+    }
+
+    #[test]
+    fn falls_back_to_selected_version_when_no_jar_is_declared() {
+        let metadata = serde_json::json!({"id": "fabric-loader-0.16.0-1.21"});
+        assert_eq!(super::client_jar_version_id(&metadata, "1.21"), "1.21");
+    }
+
+    #[test]
+    fn rejects_unsafe_inherited_client_jar_names() {
+        let metadata = serde_json::json!({"jar": "../outside"});
+        assert_eq!(super::client_jar_version_id(&metadata, "1.21"), "1.21");
     }
 
     #[test]

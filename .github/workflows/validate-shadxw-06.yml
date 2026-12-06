@@ -1,13 +1,18 @@
-name: Validate Shadxw 0.6
+name: Validate Shadxw Windows Build
 
 on:
   push:
     branches:
       - feature/launcher-0.6-profile-editor-modrinth
+      - feature/launcher-0.7-integrations
   pull_request:
     branches:
       - main
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   frontend:
@@ -19,15 +24,31 @@ jobs:
           node-version: 22
           cache: npm
       - name: Install launcher dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci
       - name: Build Vite frontend
         run: npm run build
 
   rust-windows:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
       - name: Compile and run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Commit Cargo.lock updates on the 0.7 preview branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feature/launcher-0.7-integrations'
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src-tauri/Cargo.lock
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Cargo.lock is already up to date."
+            exit 0
+          }
+          git commit -m "build: update Rust dependency lockfile"
+          git push
