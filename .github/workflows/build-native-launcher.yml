@@ -1,0 +1,38 @@
+name: Build Shadxw Native Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/native-launcher-slint
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-launcher
+  cancel-in-progress: true
+
+jobs:
+  build-native-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check native UI crate
+        run: cargo check --manifest-path native-launcher/Cargo.toml
+
+      - name: Build native Windows executable
+        run: cargo build --release --manifest-path native-launcher/Cargo.toml
+
+      - name: Upload native executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shadxw-Native-Windows-Preview
+          path: native-launcher/target/release/shadxw-native.exe
+          if-no-files-found: error
+          retention-days: 14
