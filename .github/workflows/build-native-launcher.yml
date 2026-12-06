@@ -2,9 +2,6 @@ name: Build Shadxw Native Windows EXE
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feature/native-launcher-slint
 
 permissions:
   contents: read
