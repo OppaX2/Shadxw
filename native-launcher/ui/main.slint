@@ -26,7 +26,7 @@ component NavItem inherits Rectangle {
             text: root.label;
             color: root.selected ? #ffffff : #858585;
             font-size: 11px;
-            font-weight: root.selected ? 700 : 550;
+            font-weight: root.selected ? 700 : 500;
             vertical-alignment: center;
         }
     }
@@ -228,7 +228,6 @@ export component NativeLauncher inherits Window {
                     color: #555555;
                     font-size: 8px;
                     font-weight: 700;
-                    x: 9px;
                 }
 
                 NavItem {
@@ -313,7 +312,7 @@ export component NativeLauncher inherits Window {
                     HorizontalLayout {
                         padding-left: 10px;
                         spacing: 7px;
-                        Rectangle { width: 5px; height: 5px; y: 10px; border-radius: 3px; background: #cccccc; }
+                        Rectangle { width: 5px; height: 5px; border-radius: 3px; background: #cccccc; }
                         Text { text: "DIRECT LAUNCH"; color: #565656; font-size: 8px; vertical-alignment: center; }
                         Rectangle { background: transparent; }
                         Text { text: "v0.7.0"; color: #777777; font-size: 8px; vertical-alignment: center; }
@@ -420,7 +419,7 @@ export component NativeLauncher inherits Window {
                                                 background: transparent;
                                                 HorizontalLayout {
                                                     spacing: 8px;
-                                                    Rectangle { width: 5px; height: 5px; y: 18px; border-radius: 3px; background: #dddddd; }
+                                                    Rectangle { width: 5px; height: 5px; border-radius: 3px; background: #dddddd; }
                                                     Text { text: "AUTH REQUIRED"; color: #929292; font-size: 8px; vertical-alignment: center; }
                                                 }
                                             }
@@ -555,7 +554,7 @@ export component NativeLauncher inherits Window {
                                             padding-right: 20px;
                                             spacing: 12px;
                                             Text { text: "01 / ACCOUNT"; color: #666666; font-size: 7px; vertical-alignment: center; }
-                                            Rectangle { width: 76px; height: 2px; y: 20px; background: #252525; }
+                                            Rectangle { width: 76px; height: 2px; background: #252525; }
                                             Text { text: "02 / INSTANCE"; color: #666666; font-size: 7px; vertical-alignment: center; }
                                             Rectangle { background: transparent; horizontal-stretch: 1; }
                                             Text { text: "LOGIN REQUIRED"; color: #bdbdbd; font-size: 7px; vertical-alignment: center; }
