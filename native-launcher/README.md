@@ -56,3 +56,6 @@ The existing 0.7 Tauri launcher remains untouched on its own branch while the ba
 6. Build and test a standalone NSIS installer for the native executable.
 
 Do not distribute this preview as a feature-complete replacement for Shadxw 0.7.
+
+
+The native Slint view uses the monochrome 0.7 visual hierarchy. The current native build is a UI preview only; backend functionality is tracked separately.
