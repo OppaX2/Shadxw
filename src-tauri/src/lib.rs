@@ -499,11 +499,16 @@ fn maven_fallback(library: &serde_json::Value) -> Option<(String, String)> {
         None => format!("{artifact}-{version}.{extension}"),
     };
     let path = format!("{group_path}/{artifact}/{version}/{file}");
-    let base = library
+    let raw_base = library
         .get("url")
         .and_then(|value| value.as_str())
-        .unwrap_or("https://libraries.minecraft.net/")
-        .trim_end_matches('/');
+        .unwrap_or("https://libraries.minecraft.net/");
+    // Legacy Forge metadata sometimes ships HTTP Maven roots. Upgrade to HTTPS before
+    // the shared downloader enforces its HTTPS-only policy.
+    let secure_base = raw_base.strip_prefix("http://")
+        .map(|host| format!("https://{host}"))
+        .unwrap_or_else(|| raw_base.to_string());
+    let base = secure_base.trim_end_matches('/');
     Some((format!("{base}/{path}"), path))
 }
 
@@ -523,7 +528,7 @@ fn add_library_jobs(libraries: &[serde_json::Value], root: &Path, jobs: &mut Has
             ) {
                 let relative = safe_relative_path(path)?;
                 let job = DownloadJob {
-                    url: url.to_string(),
+                    url: url.strip_prefix("http://").map(|host| format!("https://{host}")).unwrap_or_else(|| url.to_string()),
                     target: root.join("libraries").join(relative),
                     sha1: artifact.get("sha1").and_then(|value| value.as_str()).map(str::to_string),
                     size: artifact.get("size").and_then(|value| value.as_u64()),
