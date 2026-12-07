@@ -121,6 +121,131 @@ fn console_java_path(java_path: &Path) -> PathBuf {
     if console.is_file() { console } else { java_path.to_path_buf() }
 }
 
+fn is_legacy_forge_version(minecraft_version: &str) -> bool {
+    let mut parts = minecraft_version.split('.');
+    let Some(major) = parts.next().and_then(|part| part.parse::<u32>().ok()) else { return false; };
+    let Some(minor) = parts.next().and_then(|part| part.parse::<u32>().ok()) else { return false; };
+    major == 1 && minor < 13
+}
+
+async fn prepare_legacy_forge_profile(
+    app: &AppHandle,
+    root: &Path,
+    minecraft_version: &str,
+    loader_version: &str,
+    installer_bytes: &[u8],
+    client: &Client,
+    cached_profile: &Path,
+) -> Result<serde_json::Value, String> {
+    let cursor = Cursor::new(installer_bytes);
+    let mut archive = ZipArchive::new(cursor)
+        .map_err(|error| format!("Forge-Installer-Archiv ist beschädigt: {error}"))?;
+    let profile_bytes = {
+        let mut entry = archive.by_name("install_profile.json")
+            .map_err(|error| format!("Dieser ältere Forge-Installer enthält kein install_profile.json: {error}"))?;
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes)
+            .map_err(|error| format!("Forge-install_profile.json konnte nicht gelesen werden: {error}"))?;
+        bytes
+    };
+    let install_profile: serde_json::Value = serde_json::from_slice(&profile_bytes)
+        .map_err(|error| format!("Forge-install_profile.json ist ungültig: {error}"))?;
+    let mut loader_metadata = install_profile.get("versionInfo")
+        .or_else(|| install_profile.pointer("/install_profile/versionInfo"))
+        .or_else(|| install_profile.get("version_info"))
+        .cloned()
+        .ok_or_else(|| format!("Forge {loader_version} enthält kein Legacy-versionInfo-Profil. Der alte Installer benötigt einen anderen Installationsweg."))?;
+
+    if let Some(parent) = loader_metadata.get("inheritsFrom").and_then(serde_json::Value::as_str) {
+        if parent != minecraft_version {
+            return Err(format!("Das Legacy-Forge-Profil gehört zu Minecraft {parent}, ausgewählt ist aber {minecraft_version}."));
+        }
+    }
+    if loader_metadata.get("mainClass").and_then(serde_json::Value::as_str).is_none() {
+        return Err("Das Legacy-Forge-Profil enthält keine mainClass.".to_string());
+    }
+    if loader_metadata.get("minecraftArguments").and_then(serde_json::Value::as_str).is_none()
+        && loader_metadata.pointer("/arguments/game").is_none()
+    {
+        return Err("Das Legacy-Forge-Profil enthält weder minecraftArguments noch game-Argumente.".to_string());
+    }
+
+    let libraries = loader_metadata.get("libraries").and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "Das Legacy-Forge-Profil enthält keine Bibliotheksliste.".to_string())?;
+    let mut jobs: HashMap<PathBuf, DownloadJob> = HashMap::new();
+    add_library_jobs(libraries, root, &mut jobs)?;
+    let all_jobs: Vec<DownloadJob> = jobs.into_values().collect();
+    let pending_jobs: Vec<DownloadJob> = all_jobs.into_iter().filter(|job| !path_is_cached(job)).collect();
+    let total_files = pending_jobs.len() as u64;
+    let total_bytes = pending_jobs.iter().fold(0u64, |total, job| total.saturating_add(job.size.unwrap_or(0)));
+
+    emit_progress(app, InstallProgress {
+        version_id: minecraft_version.to_string(),
+        stage: "modloader".to_string(),
+        message: format!("Bereite Legacy-Forge {loader_version} vor …"),
+        current_file: String::new(),
+        completed_files: 0,
+        total_files,
+        bytes_downloaded: 0,
+        total_bytes,
+        percent: if total_files == 0 { 100 } else { 0 },
+    });
+
+    let download_stream = stream::iter(pending_jobs.into_iter().map(|job| {
+        let client = client.clone();
+        async move {
+            let name = job.target.file_name().and_then(|value| value.to_str()).unwrap_or("Bibliothek").to_string();
+            let bytes = download_job(&client, &job).await?;
+            Ok::<(String, u64), String>((name, bytes))
+        }
+    })).buffer_unordered(DOWNLOAD_CONCURRENCY);
+    futures_util::pin_mut!(download_stream);
+    let mut completed = 0u64;
+    let mut bytes_downloaded = 0u64;
+    while let Some(result) = download_stream.next().await {
+        let (current_file, bytes) = result?;
+        completed += 1;
+        bytes_downloaded = bytes_downloaded.saturating_add(bytes);
+        let percent = if total_files == 0 { 100 } else { ((completed * 100) / total_files).min(100) as u8 };
+        emit_progress(app, InstallProgress {
+            version_id: minecraft_version.to_string(),
+            stage: "modloader".to_string(),
+            message: format!("Legacy-Forge: {completed} von {total_files} Bibliotheken geladen"),
+            current_file,
+            completed_files: completed,
+            total_files,
+            bytes_downloaded,
+            total_bytes,
+            percent,
+        });
+    }
+
+    if let Some(object) = loader_metadata.as_object_mut() {
+        object.insert("shadxwLoader".to_string(), serde_json::Value::String("Forge".to_string()));
+        object.insert("shadxwLoaderVersion".to_string(), serde_json::Value::String(loader_version.to_string()));
+    }
+    let bytes = serde_json::to_vec_pretty(&loader_metadata).map_err(|error| error.to_string())?;
+    let temporary = cached_profile.with_extension("json.tmp");
+    fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
+    if cached_profile.exists() {
+        fs::remove_file(cached_profile).map_err(|error| error.to_string())?;
+    }
+    fs::rename(&temporary, cached_profile).map_err(|error| error.to_string())?;
+
+    emit_progress(app, InstallProgress {
+        version_id: minecraft_version.to_string(),
+        stage: "modloader-complete".to_string(),
+        message: format!("Legacy-Forge {loader_version} ist für Minecraft {minecraft_version} bereit."),
+        current_file: String::new(),
+        completed_files: total_files,
+        total_files,
+        bytes_downloaded,
+        total_bytes,
+        percent: 100,
+    });
+    Ok(loader_metadata)
+}
+
 pub async fn prepare_installer_profile(
     app: &AppHandle,
     root: &Path,
@@ -211,6 +336,12 @@ pub async fn prepare_installer_profile(
         let expected = checksum_text.split_whitespace().next()
             .ok_or_else(|| format!("{loader}-Installer hat eine leere SHA-1-Prüfsumme geliefert."))?;
         super::verify_sha1(&installer_bytes, Some(expected), &installer_name)?;
+    }
+
+    if loader == "Forge" && is_legacy_forge_version(minecraft_version) {
+        return prepare_legacy_forge_profile(
+            app, root, minecraft_version, &loader_version, &installer_bytes, &client, &cached_profile
+        ).await;
     }
 
     let install_started = SystemTime::now();
