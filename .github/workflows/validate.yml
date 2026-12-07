@@ -1,0 +1,39 @@
+name: Validate Shadxw
+
+on:
+  push:
+    branches:
+      - feature/forge-neoforge-mod-resolver
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  windows-build-check:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Check Rust/Tauri backend
+        run: cargo check --manifest-path src-tauri/Cargo.toml

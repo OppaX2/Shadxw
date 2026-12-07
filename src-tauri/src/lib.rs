@@ -1,4 +1,6 @@
 mod auth;
+mod loaders;
+mod mod_manager;
 
 use chrono::Utc;
 use futures_util::{stream, StreamExt};
@@ -20,7 +22,7 @@ use zip::ZipArchive;
 
 const VERSION_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-const USER_AGENT: &str = "ShadxwLauncher/0.5.5 (Minecraft Java launcher)";
+const USER_AGENT: &str = "ShadxwLauncher/0.5.6 (Minecraft Java launcher)";
 const DOWNLOAD_CONCURRENCY: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -497,11 +499,16 @@ fn maven_fallback(library: &serde_json::Value) -> Option<(String, String)> {
         None => format!("{artifact}-{version}.{extension}"),
     };
     let path = format!("{group_path}/{artifact}/{version}/{file}");
-    let base = library
+    let raw_base = library
         .get("url")
         .and_then(|value| value.as_str())
-        .unwrap_or("https://libraries.minecraft.net/")
-        .trim_end_matches('/');
+        .unwrap_or("https://libraries.minecraft.net/");
+    // Legacy Forge metadata sometimes ships HTTP Maven roots. Upgrade to HTTPS before
+    // the shared downloader enforces its HTTPS-only policy.
+    let secure_base = raw_base.strip_prefix("http://")
+        .map(|host| format!("https://{host}"))
+        .unwrap_or_else(|| raw_base.to_string());
+    let base = secure_base.trim_end_matches('/');
     Some((format!("{base}/{path}"), path))
 }
 
@@ -521,7 +528,7 @@ fn add_library_jobs(libraries: &[serde_json::Value], root: &Path, jobs: &mut Has
             ) {
                 let relative = safe_relative_path(path)?;
                 let job = DownloadJob {
-                    url: url.to_string(),
+                    url: url.strip_prefix("http://").map(|host| format!("https://{host}")).unwrap_or_else(|| url.to_string()),
                     target: root.join("libraries").join(relative),
                     sha1: artifact.get("sha1").and_then(|value| value.as_str()).map(str::to_string),
                     size: artifact.get("size").and_then(|value| value.as_u64()),
@@ -1182,18 +1189,28 @@ fn merge_modloader_metadata(
     if let Some(main_class) = loader_profile.get("mainClass") {
         vanilla_object.insert("mainClass".to_string(), main_class.clone());
     }
+    // Older Forge profiles (notably 1.8.9) use the legacy minecraftArguments string.
+    if let Some(legacy_arguments) = loader_profile.get("minecraftArguments").and_then(serde_json::Value::as_str) {
+        vanilla_object.insert("minecraftArguments".to_string(), serde_json::Value::String(legacy_arguments.to_string()));
+    }
 
     let vanilla_libraries = vanilla_object.entry("libraries".to_string())
         .or_insert_with(|| serde_json::Value::Array(Vec::new()));
     let vanilla_libraries = vanilla_libraries.as_array_mut()
         .ok_or_else(|| "Minecraft-Bibliotheken haben ein ungültiges Format.".to_string())?;
     if let Some(loader_libraries) = loader_profile.get("libraries").and_then(serde_json::Value::as_array) {
-        let mut known_names: std::collections::HashSet<String> = vanilla_libraries.iter()
-            .filter_map(|library| library.get("name").and_then(serde_json::Value::as_str).map(str::to_string))
-            .collect();
         for library in loader_libraries {
             let name = library.get("name").and_then(serde_json::Value::as_str).unwrap_or_default();
-            if name.is_empty() || known_names.insert(name.to_string()) {
+            if name.is_empty() {
+                vanilla_libraries.push(library.clone());
+                continue;
+            }
+            if let Some(existing) = vanilla_libraries.iter_mut()
+                .find(|current| current.get("name").and_then(serde_json::Value::as_str) == Some(name))
+            {
+                // Loader metadata wins for a duplicate Maven coordinate.
+                *existing = library.clone();
+            } else {
                 vanilla_libraries.push(library.clone());
             }
         }
@@ -1216,7 +1233,6 @@ fn merge_modloader_metadata(
     }
     Ok(())
 }
-
 #[tauri::command]
 async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
     let state = read_state(&app)?;
@@ -1246,13 +1262,18 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
         .map_err(|error| format!("Minecraft-Metadaten sind ungültig: {error}"))?;
 
     let session = auth::get_fresh_minecraft_session().await?;
-    if profile.loader == "Fabric" || profile.loader == "Quilt" {
-        let loader_profile = prepare_modloader_profile(
+    let loader_profile = match profile.loader.as_str() {
+        "Vanilla" => None,
+        "Fabric" | "Quilt" => Some(prepare_modloader_profile(
             &app, &root, &profile.id, &profile.loader, &version_id
-        ).await?;
+        ).await?),
+        "Forge" | "NeoForge" => Some(loaders::prepare_installer_profile(
+            &app, &root, &profile.id, &profile.loader, &version_id
+        ).await?),
+        unknown => return Err(format!("Unbekannter Modloader im Profil: {unknown}")),
+    };
+    if let Some(loader_profile) = loader_profile {
         merge_modloader_metadata(&mut metadata, &loader_profile)?;
-    } else if profile.loader != "Vanilla" {
-        return Err(format!("{} wird noch nicht direkt gestartet. Bereits unterstützt werden Vanilla, Fabric und Quilt. Forge/NeoForge folgen mit ihren offiziellen Installer-Prozessoren.", profile.loader));
     }
 
     let launch_version_name = metadata.get("id").and_then(serde_json::Value::as_str)
@@ -1286,7 +1307,7 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
     replacements.insert("version_type".into(), version_type);
     replacements.insert("natives_directory".into(), natives_dir.to_string_lossy().to_string());
     replacements.insert("launcher_name".into(), "Shadxw".into());
-    replacements.insert("launcher_version".into(), "0.5.5".into());
+    replacements.insert("launcher_version".into(), "0.5.6".into());
     replacements.insert("classpath".into(), classpath.clone());
     replacements.insert("classpath_separator".into(), ";".into());
     replacements.insert("library_directory".into(), root.join("libraries").to_string_lossy().to_string());
@@ -1371,7 +1392,8 @@ pub fn run() {
             auth::get_account_status,
             auth::get_auth_diagnostics_path,
             auth::logout,
-            launch_minecraft
+            launch_minecraft,
+            mod_manager::convert_profile_mods
         ])
         .run(tauri::generate_context!())
         .expect("error while running Shadxw");

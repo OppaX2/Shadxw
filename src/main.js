@@ -30,8 +30,11 @@ let launchRunning = false;
 let minecraftAccount = null;
 let loginCancelled = false;
 let loginInProgress = false;
+let modConversionRunning = false;
+let modSourceProfileId = '';
+let lastModConversionResult = null;
 
-const pageLabels = { home: 'Spielen', profiles: 'Profile', versions: 'Versionen', settings: 'Einstellungen' };
+const pageLabels = { home: 'Spielen', profiles: 'Profile', versions: 'Versionen', mods: 'Mods', settings: 'Einstellungen' };
 
 async function call(command, args = {}) {
   if (!isTauri) throw new Error('Diese Funktion benötigt den Shadxw Desktop-Launcher.');
@@ -90,6 +93,7 @@ function renderPage() {
   if (activePage === 'home') view.innerHTML = homePage();
   if (activePage === 'profiles') view.innerHTML = profilesPage();
   if (activePage === 'versions') view.innerHTML = versionsPage();
+  if (activePage === 'mods') view.innerHTML = modsPage();
   if (activePage === 'settings') view.innerHTML = settingsPage();
   bindPageEvents();
 }
@@ -137,7 +141,7 @@ function homePage() {
             <button class="square-action" id="home-open-profiles" title="Profile verwalten">⌘</button>
           </div>
           ${(installRunning || preparingLoader) && activePage === 'home' ? `<div class="home-install-progress"><div><span>${preparingLoader ? `${escapeHtml(profile?.loader || 'MODLOADER').toUpperCase()} WIRD VORBEREITET` : 'MINECRAFT-DATEIEN WERDEN INSTALLIERT'}</span><b class="home-progress-percent">${Number(installProgress?.percent || 0)}%</b></div><div class="home-progress-track"><i class="home-install-progress-bar" style="width:${Number(installProgress?.percent || 0)}%"></i></div><small class="home-progress-message">${escapeHtml(installProgress?.currentFile || installProgress?.message || 'Installer wird vorbereitet …')}</small></div>` : ''}
-          <div class="launch-footnote"><span class="footnote-mark">i</span> Nach der einmaligen Konto-Anmeldung startet Shadxw Minecraft direkt über Java. Fabric und Quilt werden als eigene Startprofile vorbereitet; Forge und NeoForge folgen.</div>
+          <div class="launch-footnote"><span class="footnote-mark">i</span> Nach der einmaligen Konto-Anmeldung startet Shadxw Minecraft direkt über Java. Fabric, Quilt, Forge und NeoForge werden als getrennte Startprofile vorbereitet. Mods lassen sich über den Mod-Kompatibilitäts-Resolver für die Zielversion neu auflösen.</div>
         </div>
         <div class="shard-stage" aria-hidden="true">
           <div class="shard-grid"></div>
@@ -173,7 +177,7 @@ function profilesPage() {
     <section class="page-intro page-enter"><div class="eyebrow muted">MINECRAFT / PROFILE</div><h1>Profile</h1><p>Getrennte Versionen, Modloader und Einstellungen für jedes Setup.</p></section>
     <section class="toolbar"><div class="search-wrap"><span>⌕</span><input id="profile-search" placeholder="Profile durchsuchen…" /></div><button class="button primary" id="new-profile"><span>＋</span> Neues Profil</button></section>
     <section class="profile-grid" id="profile-list">${state.profiles.map(profileCard).join('')}</section>
-    <div class="info-strip"><span class="info-icon">ⓘ</span><span>Profile speichern ihre Version, ihren Modloader und später separat Mods, Shader, Resourcepacks und Configs.</span></div>
+    <div class="info-strip"><span class="info-icon">ⓘ</span><span>Jedes Profil besitzt eigene Mods, Configs, Shader und Resourcepacks. Mods können zwischen Profilen über passende Modrinth-Releases übertragen werden.</span></div>
   `;
 }
 
@@ -247,6 +251,48 @@ function formatDate(value) {
   return Number.isNaN(date.valueOf()) ? '—' : new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: 'short', year: 'numeric' }).format(date);
 }
 
+function modsPage() {
+  const target = activeProfile();
+  const sources = state.profiles.filter(profile => profile.id !== target?.id);
+  if (!sources.some(profile => profile.id === modSourceProfileId)) modSourceProfileId = sources[0]?.id || '';
+  const result = lastModConversionResult;
+  const sourceOptions = sources.map(profile =>
+    `<option value="${escapeHtml(profile.id)}" ${profile.id === modSourceProfileId ? 'selected' : ''}>${escapeHtml(profile.name)} · ${escapeHtml(profile.version)} · ${escapeHtml(profile.loader)}</option>`
+  ).join('');
+  const targetLabel = target
+    ? `${escapeHtml(target.name)} · ${escapeHtml(target.version)} · ${escapeHtml(target.loader)}`
+    : 'Kein Zielprofil';
+  const resultMarkup = result ? `
+    <section class="mod-conversion-result">
+      <div class="mod-result-summary">
+        <div><small>ÜBERTRAGENE MODS</small><strong>${result.converted.length}</strong></div>
+        <div><small>NICHT ÜBERTRAGEN</small><strong>${result.skipped.length}</strong></div>
+        <div><small>ZIEL</small><strong>${escapeHtml(result.minecraftVersion)} / ${escapeHtml(result.loader)}</strong></div>
+      </div>
+      ${result.converted.length ? `<div class="mod-result-group"><h3>Kompatible Dateien</h3><ul>${result.converted.map(name => `<li>${escapeHtml(name)}</li>`).join('')}</ul></div>` : ''}
+      ${result.skipped.length ? `<div class="mod-result-group skipped"><h3>Manuell prüfen</h3><ul>${result.skipped.map(item => `<li><strong>${escapeHtml(item.fileName)}</strong><span>${escapeHtml(item.reason)}</span></li>`).join('')}</ul></div>` : ''}
+      ${result.backupPath ? `<p class="mod-backup-note">Vorhandene Ziel-Mods gesichert unter <code>${escapeHtml(result.backupPath)}</code></p>` : ''}
+    </section>` : '';
+  return `
+    <section class="page-intro page-enter"><div class="eyebrow muted">SHADXW / MOD COMPATIBILITY</div><h1>Mod-Kompatibilität</h1><p>Mods aus einem Profil für die Minecraft-Version und den Loader eines anderen Profils neu auflösen.</p></section>
+    <section class="mod-converter-card">
+      <div class="mod-converter-heading"><div><div class="eyebrow muted">AUTOMATISCHE VERSIONSANPASSUNG</div><h2>Profil übertragen</h2><p>Shadxw erkennt bekannte Modrinth-JARs über ihren Hash und lädt die passende Zielversion samt erforderlichen Abhängigkeiten.</p></div><span class="mod-converter-mark">↗</span></div>
+      <div class="mod-converter-fields">
+        <label><span>QUELLPROFIL</span><select id="mod-source-profile" ${sources.length ? '' : 'disabled'}>${sourceOptions || '<option value="">Kein Quellprofil vorhanden</option>'}</select></label>
+        <div class="mod-converter-arrow">→</div>
+        <div class="mod-converter-target"><span>ZIELPROFIL</span><strong>${targetLabel}</strong></div>
+      </div>
+      <div class="mod-converter-actions">
+        <button class="button primary" id="convert-mods" ${!sources.length || modConversionRunning || target?.loader === 'Vanilla' ? 'disabled' : ''}>${modConversionRunning ? 'MODS WERDEN GEPRÜFT …' : 'MODS KOMPATIBEL ÜBERTRAGEN'} <span>→</span></button>
+        <span class="mod-converter-state">${target?.loader === 'Vanilla' ? 'Wähle für das Zielprofil Fabric, Quilt, Forge oder NeoForge.' : 'Das Quellprofil bleibt unverändert.'}</span>
+      </div>
+      <div class="mod-converter-note"><strong>Wichtig</strong><span>Eine JAR wird nicht in Bytecode umgeschrieben. Für jede Mod sucht Shadxw eine echte Release-Datei, die exakt zur Ziel-Minecraft-Version und zum Ziel-Loader passt. Nicht auf Modrinth erkannte Dateien – etwa manche CurseForge- oder private Mods – werden nicht installiert und bleiben im Quellprofil erhalten.</span></div>
+    </section>
+    ${modConversionRunning ? '<div class="mod-conversion-running"><span class="mini-spinner"></span> Modrinth-Versionen und Abhängigkeiten werden geprüft …</div>' : ''}
+    ${resultMarkup}
+  `;
+}
+
 function settingsPage() {
   const settings = state.settings || defaultState.settings;
   return `
@@ -287,6 +333,8 @@ function bindPageEvents() {
   $('#manage-profiles')?.addEventListener('click', () => navigate('profiles'));
   $('#manage-installed')?.addEventListener('click', () => navigate('versions'));
   $('#manage-versions')?.addEventListener('click', () => navigate('versions'));
+  $('#mod-source-profile')?.addEventListener('change', event => { modSourceProfileId = event.target.value; });
+  $('#convert-mods')?.addEventListener('click', runModConversion);
   $('#new-profile')?.addEventListener('click', showCreateProfileModal);
   $('#profile-search')?.addEventListener('input', event => {
     const query = event.target.value.toLowerCase();
@@ -311,7 +359,7 @@ function bindPageEvents() {
 }
 
 function showCreateProfileModal() {
-  $('#modal-root').innerHTML = `<div class="modal-backdrop" id="modal-backdrop"><div class="modal-card"><button class="modal-close" id="close-modal">×</button><div class="eyebrow muted">PROFIL ANLEGEN</div><h2>Profil erstellen</h2><p>Gib deinem Setup einen Namen und wähle eine Startversion.</p><label class="field-label" for="new-profile-name">PROFILNAME</label><input id="new-profile-name" class="modal-input" maxlength="32" placeholder="z. B. PvP 1.8.9" autofocus/><label class="field-label" for="new-profile-version">MINECRAFT VERSION</label><select id="new-profile-version" class="modal-input"><option value="latest-release">Neueste Release-Version</option>${versions.filter(v => v.type === 'release').slice(0, 40).map(v => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.id)}</option>`).join('')}</select><label class="field-label" for="new-profile-loader">MODLOADER</label><select id="new-profile-loader" class="modal-input"><option>Vanilla</option><option>Fabric</option><option>Quilt</option><option disabled>Forge · folgt</option><option disabled>NeoForge · folgt</option></select><div class="modal-actions"><button class="button outline" id="cancel-modal">Abbrechen</button><button class="button primary" id="create-profile-confirm">Profil erstellen <span>→</span></button></div></div></div>`;
+  $('#modal-root').innerHTML = `<div class="modal-backdrop" id="modal-backdrop"><div class="modal-card"><button class="modal-close" id="close-modal">×</button><div class="eyebrow muted">PROFIL ANLEGEN</div><h2>Profil erstellen</h2><p>Gib deinem Setup einen Namen und wähle eine Startversion.</p><label class="field-label" for="new-profile-name">PROFILNAME</label><input id="new-profile-name" class="modal-input" maxlength="32" placeholder="z. B. PvP 1.8.9" autofocus/><label class="field-label" for="new-profile-version">MINECRAFT VERSION</label><select id="new-profile-version" class="modal-input"><option value="latest-release">Neueste Release-Version</option>${versions.filter(v => v.type === 'release').slice(0, 40).map(v => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.id)}</option>`).join('')}</select><label class="field-label" for="new-profile-loader">MODLOADER</label><select id="new-profile-loader" class="modal-input"><option>Vanilla</option><option>Fabric</option><option>Quilt</option><option>Forge</option><option>NeoForge</option></select><div class="modal-actions"><button class="button outline" id="cancel-modal">Abbrechen</button><button class="button primary" id="create-profile-confirm">Profil erstellen <span>→</span></button></div></div></div>`;
   const close = () => $('#modal-root').innerHTML = '';
   $('#close-modal').addEventListener('click', close); $('#cancel-modal').addEventListener('click', close);
   $('#modal-backdrop').addEventListener('click', e => { if (e.target.id === 'modal-backdrop') close(); });
@@ -433,6 +481,28 @@ function updateInstallProgress(payload) {
   }
 }
 
+async function runModConversion() {
+  if (!isTauri) return toast('Die Mod-Konvertierung benötigt den Shadxw Desktop-Core.', 'error');
+  const sourceProfileId = $('#mod-source-profile')?.value || modSourceProfileId;
+  const targetProfileId = activeProfile()?.id;
+  if (!sourceProfileId || !targetProfileId) return toast('Wähle ein Quell- und Zielprofil.', 'error');
+  if (sourceProfileId === targetProfileId) return toast('Quell- und Zielprofil müssen unterschiedlich sein.', 'error');
+  modSourceProfileId = sourceProfileId;
+  modConversionRunning = true;
+  lastModConversionResult = null;
+  renderPage();
+  try {
+    lastModConversionResult = await call('convert_profile_mods', { sourceProfileId, targetProfileId });
+    const count = lastModConversionResult.converted?.length || 0;
+    toast(count ? `${count} Mod-Dateien wurden für das Zielprofil vorbereitet.` : 'Keine kompatiblen Mod-Dateien gefunden.', count ? 'info' : 'error');
+  } catch (error) {
+    toast(error.message || 'Mod-Kompatibilitätsprüfung fehlgeschlagen.', 'error');
+  } finally {
+    modConversionRunning = false;
+    renderPage();
+  }
+}
+
 async function installVersion(versionId) {
   if (!isTauri) return toast('Die Installation benötigt den Shadxw Desktop-Core.', 'error');
   if (installRunning) return toast('Es läuft bereits eine Minecraft-Installation.', 'error');
@@ -467,9 +537,6 @@ async function onHomePlay() {
     navigate('versions');
     toast('Versionsmanifest wird geladen. Wähle anschließend eine Release-Version.');
     return;
-  }
-  if (profile?.loader === 'Forge' || profile?.loader === 'NeoForge') {
-    return toast(`${profile.loader} benötigt noch die offizielle Installer-Processor-Integration. Fabric und Quilt können bereits direkt gestartet werden.`, 'error');
   }
   if (!minecraftAccount) {
     const connected = await connectMicrosoftAccount();
@@ -576,9 +643,6 @@ async function launchMinecraft() {
   if (!isTauri) return toast('Der direkte Spielstart benötigt die installierte Shadxw-Desktop-App.', 'error');
   if (launchRunning || installRunning) return;
   const profile = activeProfile();
-  if (profile?.loader === 'Forge' || profile?.loader === 'NeoForge') {
-    return toast(`${profile.loader} wird in einer späteren Version ergänzt. Fabric und Quilt sind bereits integriert.`, 'error');
-  }
   launchRunning = true;
   renderPage();
   try {
