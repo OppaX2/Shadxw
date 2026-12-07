@@ -58,25 +58,31 @@ fn modrinth_loader(loader: &str) -> Result<&'static str, String> {
     }
 }
 
+fn version_matches_target(
+    version: &serde_json::Value,
+    minecraft_version: &str,
+    loader: &str,
+) -> bool {
+    let has_game_version = version.get("game_versions")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(minecraft_version)));
+    let has_loader = version.get("loaders")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(loader)));
+    has_game_version && has_loader
+}
+
 fn compatible_release<'a>(
     versions: &'a [serde_json::Value],
     minecraft_version: &str,
     loader: &str,
 ) -> Option<&'a serde_json::Value> {
-    let compatible = |version: &&serde_json::Value| {
-        let has_game_version = version.get("game_versions")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(minecraft_version)));
-        let has_loader = version.get("loaders")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(loader)));
-        has_game_version && has_loader
-    };
-
     versions.iter()
-        .filter(compatible)
-        .find(|version| version.get("version_type").and_then(serde_json::Value::as_str) == Some("release"))
-        .or_else(|| versions.iter().filter(compatible).next())
+        .find(|version| {
+            version_matches_target(version, minecraft_version, loader)
+                && version.get("version_type").and_then(serde_json::Value::as_str) == Some("release")
+        })
+        .or_else(|| versions.iter().find(|version| version_matches_target(version, minecraft_version, loader)))
 }
 
 fn choose_modrinth_file(project_id: &str, version: &serde_json::Value) -> Result<ModrinthFile, String> {
@@ -121,7 +127,8 @@ async fn resolve_project_for_target(
     minecraft_version: &str,
     loader: &str,
 ) -> Result<Vec<ModrinthFile>, String> {
-    let mut queue = VecDeque::from([root_project_id.to_string()]);
+    let mut queue = VecDeque::new();
+    queue.push_back(root_project_id.to_string());
     let mut visited = HashSet::<String>::new();
     let mut files_by_project = StdHashMap::<String, ModrinthFile>::new();
 
@@ -356,4 +363,31 @@ pub async fn convert_profile_mods(
         skipped,
         backup_path: if had_backup { Some(backup_dir.to_string_lossy().to_string()) } else { None },
     })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::{compatible_release, version_matches_target};
+
+    #[test]
+    fn resolves_only_exact_game_version_and_loader() {
+        let versions = vec![
+            serde_json::json!({
+                "version_type": "release",
+                "game_versions": ["1.8.9"],
+                "loaders": ["forge"]
+            }),
+            serde_json::json!({
+                "version_type": "release",
+                "game_versions": ["1.21.11"],
+                "loaders": ["neoforge"]
+            }),
+        ];
+
+        assert!(version_matches_target(&versions[0], "1.8.9", "forge"));
+        assert!(!version_matches_target(&versions[0], "1.8.9", "fabric"));
+        assert_eq!(compatible_release(&versions, "1.21.11", "neoforge"), Some(&versions[1]));
+        assert!(compatible_release(&versions, "1.21.11", "forge").is_none());
+    }
 }
