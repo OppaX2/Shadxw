@@ -410,3 +410,25 @@ pub async fn prepare_installer_profile(
     let _ = install_started; // reserved for installer diagnostics and cache validation
     Ok(loader_metadata)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::{is_legacy_forge_version, neoforge_series};
+
+    #[test]
+    fn maps_minecraft_versions_to_neoforge_series() {
+        assert_eq!(neoforge_series("1.21.11").as_deref(), Ok("21.11"));
+        assert_eq!(neoforge_series("1.21").as_deref(), Ok("21.0"));
+        assert_eq!(neoforge_series("1.20.4").as_deref(), Ok("20.4"));
+        assert_eq!(neoforge_series("26.1").as_deref(), Ok("26.1"));
+    }
+
+    #[test]
+    fn chooses_legacy_forge_profile_for_pre_113_versions() {
+        assert!(is_legacy_forge_version("1.8.9"));
+        assert!(is_legacy_forge_version("1.12.2"));
+        assert!(!is_legacy_forge_version("1.13.2"));
+        assert!(!is_legacy_forge_version("1.21.11"));
+    }
+}
