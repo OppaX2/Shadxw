@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap as StdHashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,7 +123,7 @@ async fn resolve_project_for_target(
 ) -> Result<Vec<ModrinthFile>, String> {
     let mut queue = VecDeque::from([root_project_id.to_string()]);
     let mut visited = HashSet::<String>::new();
-    let mut files_by_project = HashMap::<String, ModrinthFile>::new();
+    let mut files_by_project = StdHashMap::<String, ModrinthFile>::new();
 
     while let Some(project_id) = queue.pop_front() {
         if !visited.insert(project_id.clone()) {
@@ -233,7 +233,7 @@ pub async fn convert_profile_mods(
 
     let client = super::http_client()?;
     let mut skipped = Vec::<SkippedMod>::new();
-    let mut resolved = HashMap::<String, ModrinthFile>::new();
+    let mut resolved = StdHashMap::<String, ModrinthFile>::new();
 
     for source_jar in &source_jars {
         let file_name = source_jar.file_name().and_then(|value| value.to_str()).unwrap_or("Unbekannte Mod").to_string();
@@ -323,7 +323,7 @@ pub async fn convert_profile_mods(
     }
 
     let target_mods = target_game_dir.join("mods");
-    let timestamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let timestamp = format!("{}-{}", Utc::now().format("%Y%m%d-%H%M%S"), Uuid::new_v4().simple());
     let backup_dir = shadxw_dir.join("mod-backups").join(&timestamp);
     let mut had_backup = false;
     if target_mods.exists() {
