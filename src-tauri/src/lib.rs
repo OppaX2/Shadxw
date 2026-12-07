@@ -1,4 +1,6 @@
 mod auth;
+mod loaders;
+mod mod_manager;
 
 use chrono::Utc;
 use futures_util::{stream, StreamExt};
@@ -1182,18 +1184,28 @@ fn merge_modloader_metadata(
     if let Some(main_class) = loader_profile.get("mainClass") {
         vanilla_object.insert("mainClass".to_string(), main_class.clone());
     }
+    // Older Forge profiles (notably 1.8.9) use the legacy minecraftArguments string.
+    if let Some(legacy_arguments) = loader_profile.get("minecraftArguments").and_then(serde_json::Value::as_str) {
+        vanilla_object.insert("minecraftArguments".to_string(), serde_json::Value::String(legacy_arguments.to_string()));
+    }
 
     let vanilla_libraries = vanilla_object.entry("libraries".to_string())
         .or_insert_with(|| serde_json::Value::Array(Vec::new()));
     let vanilla_libraries = vanilla_libraries.as_array_mut()
         .ok_or_else(|| "Minecraft-Bibliotheken haben ein ungültiges Format.".to_string())?;
     if let Some(loader_libraries) = loader_profile.get("libraries").and_then(serde_json::Value::as_array) {
-        let mut known_names: std::collections::HashSet<String> = vanilla_libraries.iter()
-            .filter_map(|library| library.get("name").and_then(serde_json::Value::as_str).map(str::to_string))
-            .collect();
         for library in loader_libraries {
             let name = library.get("name").and_then(serde_json::Value::as_str).unwrap_or_default();
-            if name.is_empty() || known_names.insert(name.to_string()) {
+            if name.is_empty() {
+                vanilla_libraries.push(library.clone());
+                continue;
+            }
+            if let Some(existing) = vanilla_libraries.iter_mut()
+                .find(|current| current.get("name").and_then(serde_json::Value::as_str) == Some(name))
+            {
+                // Loader metadata wins for a duplicate Maven coordinate.
+                *existing = library.clone();
+            } else {
                 vanilla_libraries.push(library.clone());
             }
         }
@@ -1216,7 +1228,6 @@ fn merge_modloader_metadata(
     }
     Ok(())
 }
-
 #[tauri::command]
 async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
     let state = read_state(&app)?;
@@ -1246,13 +1257,18 @@ async fn launch_minecraft(app: AppHandle) -> Result<LaunchResult, String> {
         .map_err(|error| format!("Minecraft-Metadaten sind ungültig: {error}"))?;
 
     let session = auth::get_fresh_minecraft_session().await?;
-    if profile.loader == "Fabric" || profile.loader == "Quilt" {
-        let loader_profile = prepare_modloader_profile(
+    let loader_profile = match profile.loader.as_str() {
+        "Vanilla" => None,
+        "Fabric" | "Quilt" => Some(prepare_modloader_profile(
             &app, &root, &profile.id, &profile.loader, &version_id
-        ).await?;
+        ).await?),
+        "Forge" | "NeoForge" => Some(loaders::prepare_installer_profile(
+            &app, &root, &profile.id, &profile.loader, &version_id
+        ).await?),
+        unknown => return Err(format!("Unbekannter Modloader im Profil: {unknown}")),
+    };
+    if let Some(loader_profile) = loader_profile {
         merge_modloader_metadata(&mut metadata, &loader_profile)?;
-    } else if profile.loader != "Vanilla" {
-        return Err(format!("{} wird noch nicht direkt gestartet. Bereits unterstützt werden Vanilla, Fabric und Quilt. Forge/NeoForge folgen mit ihren offiziellen Installer-Prozessoren.", profile.loader));
     }
 
     let launch_version_name = metadata.get("id").and_then(serde_json::Value::as_str)
@@ -1371,7 +1387,8 @@ pub fn run() {
             auth::get_account_status,
             auth::get_auth_diagnostics_path,
             auth::logout,
-            launch_minecraft
+            launch_minecraft,
+            mod_manager::convert_profile_mods
         ])
         .run(tauri::generate_context!())
         .expect("error while running Shadxw");
