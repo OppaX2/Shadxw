@@ -327,7 +327,8 @@ pub async fn convert_profile_mods(
     let backup_dir = shadxw_dir.join("mod-backups").join(&timestamp);
     let mut had_backup = false;
     if target_mods.exists() {
-        fs::create_dir_all(&backup_dir).map_err(|error| {
+        let backup_parent = backup_dir.parent().ok_or_else(|| "Backup-Pfad ist ungültig.".to_string())?;
+        fs::create_dir_all(backup_parent).map_err(|error| {
             let _ = fs::remove_dir_all(&staging);
             format!("Backup-Ordner konnte nicht erstellt werden: {error}")
         })?;
