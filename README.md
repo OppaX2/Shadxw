@@ -1,11 +1,13 @@
-# Shadxw 0.5.3 — Reqwest dependency fix
+# Shadxw 0.5.6 — Forge, NeoForge und Mod-Kompatibilität
 
 Shadxw ist ein eigenständiger Minecraft-Java-Launcher für Windows 11 x64. Die Desktop-Oberfläche basiert auf Tauri 2, Vite und Rust. Ziel dieser Version ist der direkte Java-Start aus Shadxw heraus, ohne den offiziellen Minecraft Launcher zu öffnen.
 
 ## In dieser Version
 
 - Monochromes, schwarzes Launcher-UI mit dezenten Scan-/Shard-Animationen.
-- Profilverwaltung mit eigener Instanzstruktur.
+- Profilverwaltung mit eigener Instanzstruktur und unabhängigen Spielordnern.
+- Direkter Start mit Vanilla, Fabric, Quilt, Forge und NeoForge; alte Forge-Profile vor 1.13 werden über eingebettete Legacy-Metadaten vorbereitet.
+- Modrinth-basierter Mod-Kompatibilitäts-Resolver für Minecraft-Versionen und Loader: SHA-1-Erkennung, Ziel-Release-Suche, erforderliche Abhängigkeiten und transaktionales Backup der Ziel-Mods.
 - Mojang-Versionsmanifest mit Release-, Snapshot-, Old-Beta- und Old-Alpha-Einträgen.
 - Minecraft-Installer für Client-JAR, Bibliotheken, Assets, Legacy-Asset-Aliases und SHA-1-Prüfung.
 - Automatische Java-JRE-Ermittlung anhand der Versionsmetadaten und Download einer passenden Windows-x64-JRE von Eclipse Adoptium.
@@ -53,10 +55,12 @@ Beim Start prüft Shadxw die Sitzung erneut, lädt bei Bedarf die zugehörige Ja
 
 ## Derzeitige Grenzen
 
-- Direkter Start unterstützt in 0.5.1 zunächst **Vanilla**. Fabric, Forge, NeoForge und Quilt brauchen jeweils eigene Installer-/Launch-Profile und sind noch nicht eingebunden.
 - Windows x64 ist das Zielsystem.
-- Snapshot-/Legacy-Versionen werden nur gestartet, wenn Mojang für die jeweilige Version vollständige Client-/Bibliotheksmetadaten bereitstellt und die erforderlichen Dateien verfügbar sind.
-- Modrinth, CurseForge, Discord Rich Presence, Spotify und Ingame-HUD-Module sind noch nicht Teil dieser Version.
+- Modloader-Installer sind nur verfügbar, wenn der jeweilige Loader für den gewählten Minecraft-Patchstand eine passende Release-Version veröffentlicht hat. NeoForge existiert beispielsweise nicht für jede alte Forge-Version.
+- Der Mod-Kompatibilitäts-Resolver konvertiert keine JAR-Bytecodes. Er identifiziert Modrinth-Dateien über SHA-1 und installiert eine echte Zielversion für die exakte Minecraft-Version und den exakten Loader.
+- Nicht über Modrinth erkannte Dateien (z. B. private Mods und manche CurseForge-Dateien) werden als manuell zu prüfen gemeldet und verbleiben im Quellprofil.
+- Beim Konvertieren bleibt das Quellprofil unverändert; vorhandene Mods im Zielprofil werden vor dem Austausch in .shadxw/mod-backups/ gesichert.
+- CurseForge-Katalogsuche, Discord Rich Presence, Spotify und Ingame-HUD-Module sind nicht Teil dieses Launcher-Patches.
 - Motion-Blur-Optionen werden im Launcher gespeichert; der tatsächliche Ingame-Renderer gehört zur späteren Client-Mod.
 - Die Java-Runtime wird beim ersten Start einer Java-Hauptversion heruntergeladen; dafür wird zusätzlicher Speicherplatz benötigt.
 - Ohne eine gültige eigene App-ID kann die Microsoft-Anmeldung nicht gestartet werden. Selbst mit einer gültigen Entra-App-ID kann Minecraft Services den Zugriff bis zur zusätzlichen Freigabe ablehnen. Shadxw enthält absichtlich keine fremde oder nicht autorisierte Client-ID und bietet keinen Offline-/Auth-Bypass.
@@ -137,3 +141,14 @@ Aktuell wirklich direkt unterstützt: Vanilla, Fabric und Quilt. Für Minecraft-
 - Fügt `x-xbl-contract-version: 1` zu Xbox User Authenticate und XSTS hinzu.
 - Schreibt minimierte Auth-Diagnosen nach `%APPDATA%\dev.shadxw.launcher\logs\auth.log`. Gerätecodes, `device_code`, Access Tokens und Refresh Tokens werden nicht protokolliert.
 - Keine neuen npm- oder Cargo-Abhängigkeiten.
+
+
+## v0.5.6 – Forge, NeoForge und Mod-Kompatibilität
+
+- Forge-Versionen werden aus der offiziellen Forge-Promotionsliste aufgelöst. Moderne Forge-Installer werden mit dem Client-Installationsmodus ausgeführt.
+- Für Forge-Versionen vor 1.13 wird das Legacy-`versionInfo`-Profil aus dem Installer-Archiv gelesen; die im Profil aufgeführten Maven-Bibliotheken werden separat geladen.
+- NeoForge-Versionen werden aus den offiziellen Maven-Metadaten passend zur Minecraft-Versionsreihe ausgewählt. Gibt es für den Patchstand keine stabile NeoForge-Version, zeigt Shadxw eine verständliche Fehlermeldung statt eine falsche Version zu installieren.
+- Der Mod-Kompatibilitäts-Resolver erkennt Quell-JARs über Modrinths Hash-Endpunkt, sucht passende Releases für den Ziel-Loader und die Ziel-Minecraft-Version und löst erforderliche Projekt-Abhängigkeiten nach.
+- Ziel-JARs werden vor dem Aktivieren heruntergeladen und über die Modrinth-SHA-1-Prüfsummen kontrolliert. Erst wenn die Downloads vollständig sind, werden die bisherigen Ziel-Mods in `.shadxw/mod-backups/` verschoben und die neue Sammlung aktiviert.
+- Unbekannte oder nicht kompatible Quell-Mods werden mit Grund aufgelistet; das Quellprofil wird nie verändert.
+- Zusätzliche Abhängigkeiten sind nicht nötig; der Patch verwendet die vorhandenen Rust-/Tauri-Abhängigkeiten.
