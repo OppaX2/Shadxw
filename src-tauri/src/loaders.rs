@@ -1,5 +1,5 @@
 use super::*;
-use std::process::Command;
+use std::process::Command as ProcessCommand;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 async fn get_text(client: &Client, url: &str) -> Result<String, String> {
@@ -357,7 +357,7 @@ pub async fn prepare_installer_profile(
         percent: 15,
     });
 
-    let output = Command::new(&java_path)
+    let output = ProcessCommand::new(&java_path)
         .arg("-Djava.awt.headless=true")
         .arg("-jar")
         .arg(&installer_path)
