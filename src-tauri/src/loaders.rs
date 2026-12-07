@@ -247,7 +247,7 @@ pub async fn prepare_installer_profile(
         .map_err(|error| {
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
-            format!("{error}\nInstaller-Ausgabe:\n{}\n{}", stdout.lines().rev().take(8).collect::<Vec<_>>().rev().collect::<Vec<_>>().join("\n"), stderr.lines().rev().take(8).collect::<Vec<_>>().rev().collect::<Vec<_>>().join("\n"))
+            format!("{error}\nInstaller-Ausgabe:\n{}\n{}", stdout.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"), stderr.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"))
         })?;
 
     if let Some(object) = loader_metadata.as_object_mut() {
